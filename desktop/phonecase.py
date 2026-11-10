@@ -1,0 +1,315 @@
+"""Phone-case link imports and immutable per-product publishing records."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import uuid
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from pathlib import Path
+from phonecase_attributes import apply_attributes
+from cloud_product import filename_text, stable_id
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def digest(value):
+    return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+def decimal(value, label):
+    try:
+        if isinstance(value, bool):
+            raise ValueError(label + "必须为数值")
+        number = Decimal(str(value))
+        if not number.is_finite() or abs(number) > Decimal("1000000000"):
+            raise ValueError(label + "超出有效范围")
+        return number
+    except (InvalidOperation, TypeError) as exc:
+        raise ValueError(label + "必须为明确数值") from exc
+
+
+def sale_price(source, multiplier="1", adjustment="0"):
+    price = decimal(source, "源 SKU 价格")
+    factor = decimal(multiplier, "折扣系数")
+    delta = decimal(adjustment, "调整额")
+    result = (price * factor + delta).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return format(result, ".2f")
+
+
+def prepare(document, material_root: Path):
+    """Convert for the existing HTTP flow; missing business values stay empty."""
+    doc = copy.deepcopy(document)
+    source, target = doc.get("source", {}), doc.get("target", {})
+    template = doc.get("template") or {}
+    values = target.get("attributes", {})
+    attributes = [{**field, "value": values.get(field["id"])}
+                  for field in template.get("fields", [])
+                  if values.get(field["id"]) not in (None, "", [])]
+    groups = {"main": [], "detail": [], "sku": []}
+    paths = {}
+    for material in doc.get("materials", []):
+        path = (material_root / material["relativePath"]).resolve()
+        if not path.is_relative_to(material_root.resolve()):
+            raise ValueError("材料路径超出本次批次目录")
+        material["path"] = str(path)
+        paths[material["id"]] = str(path)
+        if material["kind"] in groups:
+            groups[material["kind"]].append(str(path))
+    dims = {dim["id"]: dim for dim in source.get("dimensions", [])}
+    mapping = target.get("dimensionMap", {})
+    pricing = doc.get("pricing", {})
+    rows = []
+    for variant in source.get("variants", []):
+        specs = {}
+        for key, value in variant.get("specs", {}).items():
+            dim = dims.get(key, {})
+            specs[mapping.get(key) or dim.get("name") or key] = dim.get("values", {}).get(value, value)
+        try:
+            price = sale_price(variant.get("sourcePrice"), pricing.get("multiplier", "1"), pricing.get("adjustment", "0"))
+        except ValueError:
+            price = None
+        rows.append({"id": variant.get("id", ""), "sourceSkuId": variant.get("sourceSkuId", ""),
+                     "specs": specs, "sourcePrice": variant.get("sourcePrice"), "salePrice": price,
+                     "sourceStock": variant.get("sourceStock", ""), "available": variant.get("available", True),
+                     "imagePath": paths.get(f"sku:{variant.get('imageIndex')}"), "stock": target.get("stock")})
+    doc["skuRows"] = rows
+    doc["resolved"] = {"attributes": attributes, "variants": rows, "images": groups,
+                       "categoryId": template.get("categoryId", ""), "categoryName": template.get("categoryName", "手机壳"),
+                       "templateVersion": digest(template)}
+    return doc, []
+
+
+class LinkProducts:
+    def __init__(self, scheduler, error_type):
+        self.scheduler, self.Error = scheduler, error_type
+        with scheduler._connection() as c:
+            c.executescript("""
+                CREATE TABLE IF NOT EXISTS link_products (
+                    id TEXT PRIMARY KEY, batch_id TEXT NOT NULL UNIQUE REFERENCES batches(id) ON DELETE CASCADE,
+                    source_key TEXT NOT NULL UNIQUE, document TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+                    state TEXT NOT NULL DEFAULT 'draft', snapshot_hash TEXT NOT NULL DEFAULT '',
+                    run_id TEXT, listing_id TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+                    publish_attempts INTEGER NOT NULL DEFAULT 0
+                );
+            """)
+
+    def list(self):
+        with self.scheduler._connection() as c:
+            return [dict(r) for r in c.execute("SELECT id,batch_id,revision,state,listing_id,message FROM link_products ORDER BY rowid DESC")]
+
+    def get(self, product_id):
+        with self.scheduler._connection() as c:
+            row = c.execute("SELECT * FROM link_products WHERE id=?", (product_id,)).fetchone()
+            if not row:
+                raise self.Error(404, "商品不存在")
+            result = dict(row)
+            result["document"] = json.loads(result["document"])
+            if result["state"] == "draft":
+                result["document"] = apply_attributes(result["document"])
+            return result
+
+    def root(self, batch_id):
+        return self.scheduler.batches_dir / batch_id / "p4"
+
+    def create(self, source_key, source, materials):
+        """materials are already verified cached images, never paths from cloud JSON."""
+        with self.scheduler._lock:
+            with self.scheduler._connection() as c:
+                existing = c.execute("SELECT id FROM link_products WHERE source_key=?", (source_key,)).fetchone()
+            if existing:
+                return self.get(existing[0])
+            batch_id = self.scheduler.create_batch()["batchId"]
+            pid = "product-" + uuid.uuid4().hex[:16]
+            root = self.root(batch_id)
+            identity = str(source.get("sourceProductId") or pid)
+            style_code = "dy-" + (identity if re.fullmatch(r"[0-9]{1,40}", identity) else stable_id("", [source_key]))
+            folder = root / "手机壳" / style_code
+            folder.mkdir(parents=True)
+            for name in ("页面展示主图", "1比1主图", "详情图", "SKU图", "白底图", "材质卖点图"):
+                (folder / name).mkdir(exist_ok=True)
+            (folder / "标题.txt").write_text(source.get("title") or "", encoding="utf-8-sig")
+            entries = []
+            import shutil
+            for item in materials:
+                number = item['index'] + 1
+                if item['kind'] == 'main':
+                    destination = folder / "页面展示主图" / f"页面展示主图 ({number}).jpg"
+                elif item['kind'] == 'detail':
+                    destination = folder / "详情图" / f"详情页_{number:02d}.jpg"
+                else:
+                    destination = folder / "SKU图" / f"SKU-{style_code}-{number:02d}-{filename_text(item.get('name'))}.jpg"
+                shutil.copyfile(item["path"], destination)
+                if item['kind'] == 'main':
+                    shutil.copyfile(destination, folder / "1比1主图" / f"主图 ({number}).jpg")
+                entries.append({"id": f"{item['kind']}:{item['index']}", "kind": item["kind"],
+                    "relativePath": destination.relative_to(root).as_posix(),
+                    "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()})
+            document = {"originalSource": copy.deepcopy(source), "source": source, "title": source.get("title", ""), "materials": entries,
+                "template": {}, "pricing": {"multiplier": "1", "adjustment": "0"},
+                "target": {"shopId": "", "shippingTemplate": "", "stock": 1, "attributes": {}, "dimensionMap": {}}}
+            document.update(styleCode=style_code, materialDir=str(folder.resolve()))
+            document = apply_attributes(document)
+            document, _ = prepare(document, root)
+            with self.scheduler._transaction() as c:
+                c.execute("INSERT INTO link_products (id,batch_id,source_key,document) VALUES (?,?,?,?)", (pid, batch_id, source_key, encode(document)))
+            return self.get(pid)
+
+    def save(self, product_id, revision, document):
+        if not isinstance(document, dict):
+            raise self.Error(400, "商品资料必须为对象")
+        row = self.get(product_id)
+        if row["state"] not in ("draft", "confirmed"):
+            raise self.Error(409, "商品已进入执行队列，资料已冻结")
+        # The downloaded media inventory is owned by the service.
+        document["materials"] = row["document"]["materials"]
+        for key in ("styleCode", "materialDir"):
+            if key in row["document"]:
+                document[key] = row["document"][key]
+            else:
+                document.pop(key, None)
+        document["originalSource"] = row["document"].get("originalSource", row["document"]["source"])
+        try:
+            document = apply_attributes(document)
+            prepared, errors = prepare(document, self.root(row["batch_id"]))
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise self.Error(422, "商品结构无效：" + str(exc)) from exc
+        with self.scheduler._transaction() as c:
+            updated = c.execute("UPDATE link_products SET document=?,revision=revision+1,state='draft',snapshot_hash='' WHERE id=? AND revision=? AND state IN ('draft','confirmed')",
+                (encode(prepared), product_id, revision)).rowcount
+            if not updated:
+                raise self.Error(409, "资料版本已变化，请重新读取")
+        self.write_title(row["batch_id"], prepared)
+        return {**self.get(product_id), "errors": errors, "preview": prepared.get("resolved")}
+
+    def write_title(self, batch_id, document):
+        if document.get("materialDir"):
+            folder = Path(document["materialDir"]).resolve()
+            if not folder.is_relative_to(self.root(batch_id).resolve()):
+                raise ValueError("材料路径超出本次批次目录")
+            (folder / "标题.txt").write_text(document.get("title") or "", encoding="utf-8-sig")
+
+    def confirm(self, product_id, revision):
+        row = self.get(product_id)
+        if row["state"] != "draft" or row["revision"] != revision:
+            raise self.Error(409, "请重新读取并确认最新草稿")
+        prepared, errors = prepare(apply_attributes(row["document"]), self.root(row["batch_id"]))
+        self.write_title(row["batch_id"], prepared)
+        with self.scheduler._transaction() as c:
+            if not c.execute("UPDATE link_products SET document=?,snapshot_hash=?,state='confirmed' WHERE id=? AND revision=? AND state='draft'",
+                    (encode(prepared), digest(prepared), product_id, revision)).rowcount:
+                raise self.Error(409, "资料版本已变化")
+        return self.get(product_id)
+
+    def enqueue(self, product_id):
+        row = self.get(product_id)
+        if row["state"] != "confirmed":
+            raise self.Error(409, "请先确认本次上架资料")
+        if digest(row["document"]) != row["snapshot_hash"]:
+            raise self.Error(409, "冻结资料发生变化，请重新确认")
+        batch_id = row["batch_id"]
+        with self.scheduler._transaction() as c:
+            if not c.execute("UPDATE link_products SET state='queued' WHERE id=? AND state='confirmed' AND revision=?",
+                             (product_id, row["revision"])).rowcount:
+                raise self.Error(409, "商品状态已变化")
+            c.execute("UPDATE batch_apps SET uploaded=1,root_name='手机壳',material_path=?,status='pending',validation_json=? WHERE batch_id=? AND app_id='p4'",
+                (str(self.root(batch_id).resolve()), encode({"ok": True, "mode": "link", "listingRelative": "手机壳", "products": ["手机壳/" + row["document"].get("styleCode", product_id)]}), batch_id))
+            from main import timestamp, now_local
+            c.execute("UPDATE batches SET status='submitted',submitted_at=? WHERE id=?", (timestamp(), batch_id))
+            queue_id = now_local().isoformat(timespec="microseconds") + "-link-" + uuid.uuid4().hex
+            c.execute("INSERT INTO night_runs (run_date,status,queue_mode,created_at,message) VALUES (?,'queued','fifo',?,'手机壳确认发布')", (queue_id, timestamp()))
+            c.execute("INSERT INTO night_queue (run_date,position,batch_id,status) VALUES (?,0,?,'queued')", (queue_id, batch_id))
+        self.scheduler.advance_queue()
+        return self.get(product_id)
+
+    def claim_info(self, c, batch_id, run_id):
+        row = c.execute("SELECT id,state FROM link_products WHERE batch_id=?", (batch_id,)).fetchone()
+        if not row:
+            return {}
+        if row["state"] not in ("queued", "failed"):
+            raise self.Error(409, "商品已发布或待核实，禁止重复发布")
+        c.execute("UPDATE link_products SET run_id=?,state='claimed' WHERE id=?", (run_id, row["id"]))
+        return {"mode": "link", "productIds": [row["id"]], "productEndpoint": f"/api/v1/runs/{run_id}/products"}
+
+    def authorize(self, c, run_id, token):
+        run = c.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not run or not self.scheduler._token_matches(run, token):
+            raise self.Error(404, "运行任务不存在或令牌无效")
+        if run["app_id"] != "p4" or run["status"] not in ("running", "timeout_waiting_exit"):
+            raise self.Error(409, "当前运行任务未处于有效执行状态")
+        row = c.execute("SELECT * FROM link_products WHERE batch_id=? AND run_id=?", (run["batch_id"], run_id)).fetchone()
+        if not row:
+            raise self.Error(404, "当前任务不是链接上架")
+        return row
+
+    def products(self, run_id, token):
+        with self.scheduler._connection() as c:
+            row = self.authorize(c, run_id, token)
+            doc = json.loads(row["document"])
+            if digest(doc) != row["snapshot_hash"]:
+                raise self.Error(409, "本次上架资料版本已变化")
+            return {"products": [{"id": row["id"], "revision": row["revision"], "state": row["state"],
+                                  "snapshotHash": row["snapshot_hash"], "productId": row["id"], **doc}]}
+
+    def product_event(self, run_id, token, product_id, payload):
+        event = payload.get("status")
+        if event not in ("publishing", "success", "failed", "pending_verification"):
+            raise self.Error(400, "无效商品状态")
+        with self.scheduler._transaction() as c:
+            row = self.authorize(c, run_id, token)
+            if row["id"] != product_id or payload.get("snapshotHash") != row["snapshot_hash"]:
+                raise self.Error(409, "商品或资料版本不匹配")
+            if row["state"] in ("success", "pending_verification"):
+                if row["state"] == event and (event != "success" or row["listing_id"] == str(payload.get("listingId", ""))):
+                    return {"accepted": True, "duplicate": True, "status": event}
+                raise self.Error(409, "商品已发布或待核实，请先核对店铺")
+            listing_id = str(payload.get("listingId") or "").strip()
+            if event == "success" and (row["state"] != "publishing" or not listing_id):
+                raise self.Error(422, "成功回报须有发布开始记录和抖店商品 ID")
+            if event == "publishing":
+                if row["state"] != "claimed" or row["publish_attempts"] >= 3:
+                    raise self.Error(409, "发布已开始或尝试次数已用完，请核实商品状态")
+                c.execute("UPDATE link_products SET publish_attempts=publish_attempts+1 WHERE id=?", (product_id,))
+            if event == "failed" and row["state"] == "publishing":
+                event = "pending_verification"
+            c.execute("UPDATE link_products SET state=?,listing_id=?,message=? WHERE id=?",
+                (event, listing_id, str(payload.get("message", ""))[:1000], product_id))
+        return {"accepted": True, "status": event}
+
+    def finish_run(self, c, run, result):
+        row = c.execute("SELECT * FROM link_products WHERE batch_id=?", (run["batch_id"],)).fetchone()
+        if not row:
+            return
+        if row["state"] in ("queued", "claimed", "publishing"):
+            state = "pending_verification" if row["state"] == "publishing" else "failed"
+            c.execute("UPDATE link_products SET state=?,message='执行中断，需检查商品状态' WHERE id=?", (state, row["id"]))
+        if row["state"] != "success":
+            result.update(status="partial_failed", processedProducts=[], failedProducts=[row["id"]])
+        else:
+            result.update(status="success", processedProducts=[row["id"]], failedProducts=[])
+
+    def resolve(self, product_id, payload):
+        with self.scheduler._transaction() as c:
+            row = c.execute("SELECT * FROM link_products WHERE id=?", (product_id,)).fetchone()
+            if not row or row["state"] != "pending_verification":
+                raise self.Error(409, "商品未处于待核实状态")
+            run = c.execute("SELECT status FROM runs WHERE id=?", (row["run_id"],)).fetchone()
+            if run and run["status"] in ("running", "timeout_waiting_exit", "waiting_claim"):
+                raise self.Error(409, "请先停止并结束影刀运行，再核实商品")
+            if payload.get("verifiedAbsent") is True:
+                state, listing_id = "failed", ""
+            elif str(payload.get("listingId", "")).strip():
+                state, listing_id = "success", str(payload["listingId"]).strip()
+            else:
+                raise self.Error(422, "请填写已找到的商品 ID，或明确确认店铺中未发布")
+            c.execute("UPDATE link_products SET state=?,listing_id=?,message='人工核实' WHERE id=?", (state, listing_id, product_id))
+        return self.get(product_id)
+
+    def guard_retry(self, batch_id):
+        with self.scheduler._connection() as c:
+            row = c.execute("SELECT state,publish_attempts FROM link_products WHERE batch_id=?", (batch_id,)).fetchone()
+        if row and (row["state"] != "failed" or row["publish_attempts"] >= 3):
+            raise self.Error(409, "链接商品仅允许对已确认失败且未发布的记录重试")
