@@ -1,0 +1,23 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const source=fs.readFileSync('desktop/phonecase_ui.py','utf8');
+new Function(source.split('<script>')[1].split('</script>')[0]);
+function node(tag,text=''){return {tag,textContent:text,children:[],isConnected:true,append(...xs){this.children.push(...xs)},replaceChildren(...xs){this.children=xs},setAttribute(){}}}
+const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,node('div'));return elements.get(id)};
+const item={id:'one',owner:'1',generation:1,status:'collecting',adjustment:'0',url:'https://douyin.com/one',collection_log:'08:00 开始采集\n08:01 已提交，等待导出'};
+const state={items:[item]},context=vm.createContext({$,node,state,selected:new Set(),status:i=>i.status,button:label=>node('button',label)});
+vm.runInContext(source.slice(source.indexOf('function selectedItems()'),source.indexOf('async function loadFlowErrors()')),context);
+const text=e=>e.textContent+e.children.map(text).join('');
+const find=(e,tag)=>e.tag===tag?e:e.children.map(c=>find(c,tag)).find(Boolean);
+context.renderRecords();
+assert(text($('progress')).includes('最近进展：08:01 已提交，等待导出'));
+assert.equal(find($('progress'),'pre').textContent,item.collection_log);
+assert.equal(find($('items'),'pre').textContent,item.collection_log);
+let details=find($('progress'),'details');assert(!details.open);details.open=true;details.ontoggle();
+item.collection_log+='\n08:05 导出失败 <img onerror=alert(1)>';
+context.renderRecords();details=find($('progress'),'details');assert(details.open);
+assert.equal(find(details,'pre').textContent,item.collection_log);assert.equal(find(details,'pre').children.length,0);
+assert(text($('progress')).includes('最近进展：08:05 导出失败'));
+item.generation=2;item.collection_log=null;context.renderRecords();
+assert(!find($('progress'),'details').open);assert(!text($('progress')).includes('导出失败'));assert(text($('progress')).includes('等待采集日志'));
+item.owner='2';context.renderRecords();assert(!find($('progress'),'details').open);
+console.log('COLLECTION_LOG_LATEST_HISTORY_REFRESH=PASS; EXPANSION_PRESERVED=PASS; GENERATION_ACCOUNT_ISOLATION=PASS; TEXT_ONLY=PASS');

@@ -93,7 +93,7 @@ def reset_task(service, item_id, payload):
                 c.execute('INSERT INTO transfer_batches VALUES(?,?,?,?,?,?,?)',
                           (batch_id,owner,'reset-'+uuid.uuid4().hex,body,defaults['priceAdjustment'],int(defaults['confirmBeforePublish']),defaults['stock']))
                 c.execute('INSERT INTO transfer_members VALUES(?,?)', (batch_id,item_id))
-                c.execute("UPDATE transfer_items SET generation=?,transfer_batch=?,collection_key=?,previous_product_id=?,product_id='',cloud_task=NULL,status='queued',attempts=0,next_poll=0,message='',progress_text='' WHERE id=?",
+                c.execute("UPDATE transfer_items SET generation=?,transfer_batch=?,collection_key=?,previous_product_id=?,product_id='',cloud_task=NULL,status='queued',attempts=0,next_poll=0,message='',progress_text='',collection_log=NULL WHERE id=?",
                           (next_generation,batch_id,collection_key,item['product_id'] or item['previous_product_id'],item_id))
                 message = '已安排重新采集'
             response = {'accepted':True,'itemId':item_id,'generation':next_generation,'mode':mode,'message':message}

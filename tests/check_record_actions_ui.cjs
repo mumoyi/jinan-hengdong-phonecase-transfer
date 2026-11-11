@@ -12,7 +12,7 @@ vm.runInContext(source.slice(source.indexOf('function selectedItems()'),source.i
 vm.runInContext(source.split('\n').find(line=>line.startsWith("$('publishSelected').onclick=")),context);
 (async()=>{
   context.renderRecords();const rows=$('items').children;
-  const buttons=row=>row.children.at(-1).children;
+  const buttons=row=>row.children.find(child=>child.className==='actions').children;
   assert(buttons(rows[0]).some(b=>b.textContent==='立即上架'));
   assert(buttons(rows[2]).find(b=>b.textContent==='删除').disabled);
   assert(!buttons(rows[3]).some(b=>b.textContent==='立即上架'));

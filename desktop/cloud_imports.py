@@ -139,6 +139,7 @@ class CloudImports:
             with self.scheduler._connection() as c:
                 found = c.execute("SELECT i.*,b.adjustment,b.confirm_first,b.stock FROM transfer_items i JOIN transfer_batches b ON b.id=i.transfer_batch WHERE i.owner=? AND i.deleted=0 AND i.status IN ('queued','collecting','downloading','preparing','retry_source') AND i.next_poll<=? ORDER BY i.next_poll,i.rowid LIMIT 1", (owner, time.time())).fetchone()
             if not found:
+                self.sync_previous_log(owner)
                 return
             job = dict(found)
             def progress(**fields):
@@ -156,6 +157,8 @@ class CloudImports:
                     progress(status="collecting", progress_text="等待采集", message="")
                 if not job["product_id"]:
                     task = self.request(f"/open/v1/tasks/{job['cloud_task']}")
+                    if 'log_text' in task:
+                        progress(collection_log=(task['log_text'] or '')[-20000:])
                     if task["status"] == "failed":
                         self.update(job["id"], status="source_failed", message=task.get("error") or "采集失败")
                         return
@@ -188,8 +191,20 @@ class CloudImports:
                             attempts=0 if auth else attempts, next_poll=time.time()+min(60, 5*2**min(attempts,4)),
                             message=str(exc)[:500])
 
+    def sync_previous_log(self, owner):
+        # Older completed records have no cached log yet. Read without changing their outcome.
+        with self.scheduler._connection() as c:
+            item = c.execute("SELECT id,cloud_task FROM transfer_items WHERE owner=? AND deleted=0 AND cloud_task IS NOT NULL AND collection_log IS NULL AND status IN ('ready','source_failed','error','duplicate') AND next_poll<=? ORDER BY rowid DESC LIMIT 1", (owner,time.time())).fetchone()
+        if not item:
+            return
+        try:
+            task = self.request(f"/open/v1/tasks/{item['cloud_task']}")
+            self.update(item['id'], collection_log=(task.get('log_text') or '')[-20000:])
+        except Exception:
+            self.update(item['id'], next_poll=time.time()+60)
+
     def update(self, job_id, **fields):
-        assert set(fields) <= {"cloud_task", "status", "product_id", "attempts", "next_poll", "message", "progress_text"}
+        assert set(fields) <= {"cloud_task", "status", "product_id", "attempts", "next_poll", "message", "progress_text", "collection_log"}
         with self.scheduler._transaction() as c:
             c.execute("UPDATE transfer_items SET " + ",".join(k+"=?" for k in fields) + " WHERE id=?", (*fields.values(), job_id))
 

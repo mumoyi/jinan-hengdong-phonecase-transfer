@@ -32,6 +32,9 @@ class Transfers:
                 c.execute("ALTER TABLE transfer_items ADD COLUMN progress_text TEXT NOT NULL DEFAULT ''")
                 c.commit()
             init_reset_schema(c)
+            if 'collection_log' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
+                c.execute("ALTER TABLE transfer_items ADD COLUMN collection_log TEXT")
+                c.commit()
 
     def owner(self):
         owner = self.scheduler.cloud_imports.account_id()
