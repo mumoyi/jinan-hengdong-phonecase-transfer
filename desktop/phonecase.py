@@ -121,8 +121,14 @@ class LinkProducts:
         with self.scheduler._lock:
             with self.scheduler._connection() as c:
                 existing = c.execute("SELECT id FROM link_products WHERE source_key=?", (source_key,)).fetchone()
+            replacing = False
             if existing:
-                return self.get(existing[0])
+                current = self.get(existing[0])
+                replacing = bool(settings and settings.get('previous_product_id') == current['id']
+                                 and current['document'].get('transferItemId') == settings['id']
+                                 and current['state'] == 'cancelled')
+                if not replacing:
+                    return current
             batch_id = self.scheduler.create_batch()["batchId"]
             pid = "product-" + uuid.uuid4().hex[:16]
             root = self.root(batch_id)
@@ -160,6 +166,9 @@ class LinkProducts:
             document = apply_attributes(document)
             document, _ = prepare(document, root)
             with self.scheduler._transaction() as c:
+                if replacing:
+                    c.execute("UPDATE link_products SET source_key=? WHERE id=? AND source_key=? AND state='cancelled'",
+                              ('archived:'+current['id'],current['id'],source_key))
                 c.execute("INSERT INTO link_products (id,batch_id,source_key,document) VALUES (?,?,?,?)", (pid, batch_id, source_key, encode(document)))
             return self.get(pid)
 
@@ -217,21 +226,25 @@ class LinkProducts:
             raise self.Error(409, "请先确认本次上架资料")
         if digest(row["document"]) != row["snapshot_hash"]:
             raise self.Error(409, "冻结资料发生变化，请重新确认")
-        batch_id = row["batch_id"]
         with self.scheduler._transaction() as c:
-            if not c.execute("UPDATE link_products SET state='queued' WHERE id=? AND state='confirmed' AND revision=?",
-                             (product_id, row["revision"])).rowcount:
-                raise self.Error(409, "商品状态已变化")
-            c.execute("UPDATE batch_apps SET uploaded=1,root_name='手机壳',material_path=?,status='pending',validation_json=? WHERE batch_id=? AND app_id='p4'",
-                (str(self.root(batch_id).resolve()), encode({"ok": True, "mode": "link", "listingRelative": "手机壳", "products": ["手机壳/" + row["document"].get("styleCode", product_id)]}), batch_id))
-            from main import timestamp, now_local
-            c.execute("UPDATE batches SET status='submitted',submitted_at=? WHERE id=?", (timestamp(), batch_id))
-            c.execute("UPDATE night_queue SET status='completed' WHERE batch_id=? AND status IN ('queued','running')", (batch_id,))
-            queue_id = now_local().isoformat(timespec="microseconds") + "-link-" + uuid.uuid4().hex
-            c.execute("INSERT INTO night_runs (run_date,status,queue_mode,created_at,message) VALUES (?,'queued','fifo',?,'手机壳确认发布')", (queue_id, timestamp()))
-            c.execute("INSERT INTO night_queue (run_date,position,batch_id,status) VALUES (?,0,?,'queued')", (queue_id, batch_id))
+            self.enqueue_in_transaction(c, row)
         self.scheduler.advance_queue()
         return self.get(product_id)
+
+    def enqueue_in_transaction(self, c, row):
+        """Queue the frozen product within a caller-owned transaction."""
+        product_id, batch_id = row['id'], row['batch_id']
+        if not c.execute("UPDATE link_products SET state='queued' WHERE id=? AND state='confirmed' AND revision=?",
+                         (product_id, row["revision"])).rowcount:
+            raise self.Error(409, "商品状态已变化")
+        c.execute("UPDATE batch_apps SET uploaded=1,root_name='手机壳',material_path=?,status='pending',validation_json=? WHERE batch_id=? AND app_id='p4'",
+            (str(self.root(batch_id).resolve()), encode({"ok": True, "mode": "link", "listingRelative": "手机壳", "products": ["手机壳/" + row["document"].get("styleCode", product_id)]}), batch_id))
+        from main import timestamp, now_local
+        c.execute("UPDATE batches SET status='submitted',submitted_at=? WHERE id=?", (timestamp(), batch_id))
+        c.execute("UPDATE night_queue SET status='completed' WHERE batch_id=? AND status IN ('queued','running')", (batch_id,))
+        queue_id = now_local().isoformat(timespec="microseconds") + "-link-" + uuid.uuid4().hex
+        c.execute("INSERT INTO night_runs (run_date,status,queue_mode,created_at,message) VALUES (?,'queued','fifo',?,'手机壳确认发布')", (queue_id, timestamp()))
+        c.execute("INSERT INTO night_queue (run_date,position,batch_id,status) VALUES (?,0,?,'queued')", (queue_id, batch_id))
 
     def claim_info(self, c, batch_id, run_id):
         row = c.execute("SELECT id,state FROM link_products WHERE batch_id=?", (batch_id,)).fetchone()

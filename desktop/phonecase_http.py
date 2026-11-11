@@ -101,6 +101,9 @@ def handle_post(handler,path):
     elif match := re.fullmatch(r"/api/v1/transfer/items/([a-f0-9]+)/cancel",path):
         with scheduler.cloud_imports.lock:
             result = service.cancel(match[1],body.get('runId'))
+    elif match := re.fullmatch(r"/api/v1/transfer/items/([a-f0-9]+)/reset",path):
+        result = service.reset(match[1],body)
+        scheduler.cloud_imports.kick()
     elif match := re.fullmatch(r"/api/v1/transfer/items/([a-f0-9]+)/retry",path):
         with scheduler.cloud_imports.lock:
             result = service.retry(match[1])

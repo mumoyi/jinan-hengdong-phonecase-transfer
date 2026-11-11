@@ -4,6 +4,7 @@ import uuid
 from decimal import ROUND_HALF_UP
 from phonecase import decimal, encode
 from link_input import parse_links
+from task_reset import init_reset_schema, reset_task, reset_options
 
 
 class Transfers:
@@ -30,6 +31,7 @@ class Transfers:
             if 'progress_text' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
                 c.execute("ALTER TABLE transfer_items ADD COLUMN progress_text TEXT NOT NULL DEFAULT ''")
                 c.commit()
+            init_reset_schema(c)
 
     def owner(self):
         owner = self.scheduler.cloud_imports.account_id()
@@ -73,6 +75,7 @@ class Transfers:
         if not isinstance(key, str) or not 1 <= len(key) <= 128:
             raise self.Error(400, "请刷新页面后重新提交")
         defaults = self.defaults(owner)
+        created_ids = set()
         overrides = {key: payload[key] for key in defaults if key in payload}
         with self.scheduler._transaction() as c:
             existing = c.execute("SELECT * FROM transfer_batches WHERE owner=? AND request_key=?", (owner, key)).fetchone()
@@ -92,6 +95,7 @@ class Transfers:
                     item_id = item[0] if item else uuid.uuid4().hex
                     if not item:
                         c.execute("INSERT INTO transfer_items(id,transfer_batch,owner,url) VALUES(?,?,?,?)", (item_id,batch_id,owner,url))
+                        created_ids.add(item_id)
                     elif item['deleted']:
                         # Explicit new submission restores the existing item, never a second publication.
                         if item['product_id']:
@@ -101,7 +105,13 @@ class Transfers:
                         c.execute("UPDATE transfer_items SET deleted=0 WHERE id=?", (item_id,))
                     c.execute("INSERT INTO transfer_members VALUES(?,?)", (batch_id,item_id))
             items = [dict(r) for r in c.execute("SELECT i.id,i.url,i.status FROM transfer_items i JOIN transfer_members m ON m.item_id=i.id WHERE m.batch_id=?", (batch_id,))]
+        states = {item['id']:item for item in self.state()['items']}
+        items = [{**states.get(item['id'],item), 'submission':'new' if item['id'] in created_ids else 'existing'} for item in items]
+        items.sort(key=lambda item: parsed['links'].index(item['url']))
         return {"batchId": batch_id, "items": items, "parsed": parsed, "reused": bool(existing)}
+
+    def reset(self, item_id, payload):
+        return reset_task(self, item_id, payload)
 
     def product(self, product_id, owner=None):
         owner = owner or self.owner()
@@ -280,6 +290,7 @@ class Transfers:
             active = c.execute("SELECT r.* FROM runs r JOIN service_state s ON s.active_run_id=r.id WHERE s.id=1").fetchone()
             latest = c.execute("SELECT last_heartbeat_at FROM runs WHERE claimed_at IS NOT NULL ORDER BY created_at DESC LIMIT 1").fetchone()
         for item in items:
+            product = None
             item.update(canDelete=True, canTrigger=False, canCancel=False, cancelRunId='')
             if item["product_id"]:
                 product = self.product(item["product_id"],owner)
@@ -306,6 +317,8 @@ class Transfers:
                 item['progressText'] = '稍后重试 · ' + item['progressText']
             elif item['canCancel'] and active['status']=='timeout_waiting_exit':
                 item['progressText'] = '上架助手未响应'
+            item['resetModes'] = reset_options(item, product)
+            item['resetRunId'] = active['id'] if product and active and active['batch_id']==product['batch_id'] else None
         return {"account":cloud.public_config(),"defaults":self.defaults(owner),"items":items,
                 "assistant": {"status":active["status"] if active else ("seen" if latest else "unverified"),
                               "runId":active["id"] if active else None,

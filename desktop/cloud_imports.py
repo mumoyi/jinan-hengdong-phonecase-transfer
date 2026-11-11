@@ -147,7 +147,7 @@ class CloudImports:
             try:
                 if job["cloud_task"] is None:
                     progress(progress_text="提交采集", message="")
-                    task = self.request("/open/v1/tasks", {"url": job["url"], "idempotency_key": job["id"]})
+                    task = self.request("/open/v1/tasks", {"url": job["url"], "idempotency_key": job.get("collection_key") or job["id"]})
                     progress(cloud_task=task["task_id"], status="collecting", progress_text="等待采集")
                 if job["status"] == "retry_source":
                     task = self.request(f"/open/v1/tasks/{job['cloud_task']}")
@@ -166,7 +166,7 @@ class CloudImports:
                     progress(status="downloading", progress_text="读取商品资料", message="")
                     result = self.request(f"/open/v1/tasks/{job['cloud_task']}/result")
                     source = convert_result(result)
-                    materials = self.download_images(job["id"], result)
+                    materials = self.download_images(job["id"], result, job.get("collection_key") or job["id"])
                     progress(status="preparing", progress_text="整理商品资料")
                     source_key = owner + ":douyin:" + str(source.get("sourceProductId") or f"task-{job['cloud_task']}")
                     product = self.scheduler.links.create(source_key, source, materials, settings=job)
@@ -193,8 +193,8 @@ class CloudImports:
         with self.scheduler._transaction() as c:
             c.execute("UPDATE transfer_items SET " + ",".join(k+"=?" for k in fields) + " WHERE id=?", (*fields.values(), job_id))
 
-    def download_images(self, job_id, result):
-        cache = self.scheduler.data_dir / "link-cache" / job_id
+    def download_images(self, job_id, result, cache_key=None):
+        cache = self.scheduler.data_dir / "link-cache" / (cache_key or job_id)
         cache.mkdir(parents=True, exist_ok=True)
         materials = []
         total = sum(len(result.get(key) or []) for key in ('main', 'detail', 'skus'))
