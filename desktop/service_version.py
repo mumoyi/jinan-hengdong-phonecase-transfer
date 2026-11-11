@@ -1,2 +1,2 @@
-SERVICE_ID = "chaoyang.serial-rpa-scheduler"
-VERSION = "1.1.2"
+VERSION = "1.0.7"
+SERVICE_ID = "jinan-hengdong.phonecase-transfer"

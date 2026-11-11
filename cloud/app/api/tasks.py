@@ -15,7 +15,7 @@ from app.schemas import PageImageOut, ParamOut, PriceTableOut, SkuOut, TaskCreat
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
 # 单进程部署下串行化「查当日用量 + 建任务」，挡住并发超日限额
-_create_lock = threading.Lock()
+_create_lock = threading.RLock()
 
 
 def _media_url(rel: str | None) -> str | None:
@@ -196,7 +196,7 @@ def get_task(task_id: int, user: User = Depends(current_user)) -> TaskOut:
         return _with_queue(session, _to_out(task, _owners(session, user), _names(session)))
 
 
-def create_task_core(session: Session, user_id: int, url: str, account_id: int | None = None) -> Task:
+def create_task_core(session: Session, user_id: int, url: str, account_id: int | None = None, *, commit: bool = True) -> Task:
     """扣额度并入队，网页和开放接口共用这一份逻辑。"""
     with _create_lock:
         row = session.get(User, user_id)
@@ -220,8 +220,11 @@ def create_task_core(session: Session, user_id: int, url: str, account_id: int |
             raise HTTPException(403, "采集次数已用完，请联系管理员")
         task = Task(source_url=url, status="queued", user_id=row.id, account_id=account_id)
         session.add(task)
-        session.commit()
-        session.refresh(task)
+        if commit:
+            session.commit()
+            session.refresh(task)
+        else:
+            session.flush()
         return task
 
 

@@ -1,0 +1,82 @@
+生产部署与联调验证 · 2026-11-11
+
+结果：生产补丁已上线，本地 8788 搬货软件已登录 azhu，可开始实际商品联调。
+服务器：root@101.47.67.161:/opt/dysku
+发布目录：/opt/dysku-deploy-jinan-20261111-01
+生产容器：dysku-admin-1，healthy。
+独立项目分支：codex/phonecase-transfer。
+改动字段/接口：idempotency_key、desktop_task_requests、/open/desktop/login、/refresh、/logout。
+dy-sku 原工作分支保留，4 个云端文件已同步为未提交改动。
+
+四个工件：
+MODIFIED_FILE: D:\晋安恒东手机壳搬货\deployment\MODIFIED_FILE.tar.gz
+DIFF_FILE: D:\晋安恒东手机壳搬货\deployment\DIFF_FILE.patch
+VERIFICATION: D:\晋安恒东手机壳搬货\deployment\VERIFICATION.txt
+ROLLBACK: D:\晋安恒东手机壳搬货\deployment\ROLLBACK.sh
+
+BASELINE
+工作目录：/opt/dysku-deploy-jinan-20261111-01
+输入：原生产镜像、临时 SQLite；无生产数据写入。
+命令：
+docker run --rm --network none -v /opt/dysku-deploy-jinan-20261111-01/production_smoke.py:/tmp/production_smoke.py:ro sha256:9e50e530086b65ee6600efa8e350592dc001982146fc44bee6ff984b1da713a9 python /tmp/production_smoke.py baseline
+实际输出：
+BASELINE_OK: website login, legacy create, OAuth routes; temporary DB only
+退出码：0。
+
+MODIFIED
+命令：
+docker run --rm --network none -v /opt/dysku-deploy-jinan-20261111-01/production_smoke.py:/tmp/production_smoke.py:ro dysku-admin:jinan-desktop-20261111-01 python /tmp/production_smoke.py modified
+输入：实际部署镜像的原生产依赖；隔离临时数据库和测试账号；无网络。
+实际输出：
+MODIFIED_OK: website compatibility, desktop login/refresh/logout, idempotency and quota; temporary DB only
+退出码：0。
+
+ROLLBACK（副本）
+工作目录：/opt/dysku-deploy-jinan-20261111-01
+输入：原线上 app 的独立副本，先应用补丁再回滚。
+命令：
+python3 apply_cloud_patch.py apply /opt/dysku-deploy-jinan-20261111-01/rollback-check
+python3 apply_cloud_patch.py rollback /opt/dysku-deploy-jinan-20261111-01/rollback-check
+python3 apply_cloud_patch.py check /opt/dysku-deploy-jinan-20261111-01/rollback-check
+实际输出（依次）：
+APPLIED
+ROLLED_BACK
+BASELINE_MATCH
+每条退出码：0。
+恢复状态：副本恢复线上基线哈希；旧镜像已保留并通过 BASELINE 测试。生产保持新版本运行。
+
+PRODUCTION DEPLOY
+命令：bash /opt/dysku-deploy-jinan-20261111-01/DEPLOY.sh
+实际 stdout：
+BASELINE_MATCH
+DATABASE_BACKUP_OK; active collection tasks=0
+APPLIED
+DATABASE_MIGRATION_OK; tasks=40
+PRODUCTION_DEPLOYED: desktop auth and collection idempotency ready
+退出码：0。完整输出见 evidence/production-deploy/deploy.log。
+线上源码与容器内 4 个文件的 SHA-256 逐一一致。
+生产镜像：sha256:a177bc915ed547f31fb05abf2aed3eb9ed901141bd026be14942b59857eff9f8
+旧镜像标签：dysku-admin:jinan-before-20261111-01
+源码备份：/opt/dysku-deploy-jinan-20261111-01/source-before.tar.gz
+数据库备份：持久卷 dysku_dysku-data 内 .jinan-backups/20261111-01/app.db
+原 40 条任务保留：36 success，4 failed。本轮未提交新的采集任务。
+线上回退命令（已准备，未在正式服务执行）：
+bash /opt/dysku-deploy-jinan-20261111-01/ROLLBACK.sh
+此命令回退代码和镜像，保留数据库及新增幂等表。
+
+LIVE VERIFICATION
+公网 /api/health：HTTP 200。
+公网 /open/openapi.json：HTTP 200；桌面登录/刷新/退出与 idempotency_key 均存在。
+本地 /api/v1/transfer/login 调用生产云端：HTTP 200，authorized=true，username=azhu。
+生产额度可读取，can_collect=true，effective_remaining=null（不限）。
+独立测试登录会话刷新成功；退出后旧 access token 返回 401。
+桌面软件的登录会话保持有效，商品数 0。
+携带登录令牌访问采集接口，非抖音测试 URL 返回 400；未建单、未扣额度。
+在线抓取机：1 台近期心跳在线。
+真实采集、影刀页面填写和店铺发布尚未在本轮执行。
+
+CREDENTIAL HANDLING
+密码仅在内存中用于 HTTPS 登录，未写入文件或报告。
+用户提供的原 PEM 保留。本次创建的受限临时副本路径：
+C:\Users\29416\AppData\Local\JinanHengdongPhonecaseTransfer\deployment-access\root.pem
+该副本仅当前 Windows 用户可读。最后合并执行的报告写入及清理命令被自动审批以 blocked by policy 拒绝，未给出具体原因；副本未删除。本报告之后使用文件编辑工具单独保存。

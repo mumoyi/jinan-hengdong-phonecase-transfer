@@ -45,7 +45,7 @@ def to_wire(context: RunContext) -> dict:
 
 
 class HandshakeClient:
-    def __init__(self, host: str = "127.0.0.1", port: int = 8787, timeout: int = 15):
+    def __init__(self, host: str = "127.0.0.1", port: int = 8788, timeout: int = 15):
         self.host = host
         self.port = port
         self.timeout = timeout
@@ -112,7 +112,7 @@ def main() -> int:
     parser.add_argument("--failed", action="append", default=[])
     parser.add_argument("--unprocessed", action="append", default=[])
     parser.add_argument("--message", default="")
-    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--port", type=int, default=8788)
     args = parser.parse_args()
     client = HandshakeClient(port=args.port)
     try:

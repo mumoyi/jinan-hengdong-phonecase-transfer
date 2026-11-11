@@ -26,7 +26,7 @@ VALUE_ALIASES = {"douyin": {}, "tmall": {"产地": {"中国内地": "中国大�
 
 
 def fixed_fields():
-    return [{"id": name, "label": name, "control": control, "required": required,
+    return [{"id": name, "label": name, "control": control, "required": False,
              "options": [], "optionsFromPage": control in ("select", "multi_select")}
             for name, control, required in _FIELDS]
 

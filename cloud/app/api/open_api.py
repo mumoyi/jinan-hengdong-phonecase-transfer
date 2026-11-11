@@ -20,7 +20,7 @@ from urllib.parse import quote, urlencode
 from fastapi import APIRouter, Depends, FastAPI, Form, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import selectinload
 
 from app.api.auth import (
@@ -35,7 +35,7 @@ from app.api.media import KIND_LABEL, _entries, _file, _folder, _stream_zip
 from app.api.tasks import create_task_core, load_prices, normalize_url
 from app.config import ALLOWED_ORIGINS, MEDIA_DIR, PUBLIC_BASE_URL, PUBLIC_PREFIX
 from app.db import SessionLocal
-from app.models import ApiToken, OAuthClient, OAuthCode, PageImage, Sku, Task, User, UserSession, utcnow
+from app.models import DesktopTaskRequest, ApiToken, OAuthClient, OAuthCode, PageImage, Sku, Task, User, UserSession, utcnow
 
 ACCESS_TTL = timedelta(days=30)
 REFRESH_TTL = timedelta(days=60)
@@ -418,6 +418,7 @@ def _task_json(task: Task) -> dict:
 class OpenTaskIn(BaseModel):
     url: str = Field(min_length=8, max_length=1024)
     account_id: int | None = None
+    idempotency_key: str | None = Field(None, min_length=1, max_length=128)
 
 
 class OpenExportIn(BaseModel):
@@ -467,8 +468,27 @@ def quota(user: ApiUser = Depends(require_api_user)) -> dict:
 def submit(body: OpenTaskIn, user: ApiUser = Depends(require_api_user)) -> dict:
     url = normalize_url(body.url)
     with SessionLocal() as session:
-        task = create_task_core(session, user.id, url, body.account_id)
-        return {"task_id": task.id, "status": task.status}
+        if not body.idempotency_key:
+            task = create_task_core(session, user.id, url, body.account_id)
+            return {"task_id": task.id, "status": task.status}
+        # Acquire the same lock as website creates before taking the SQLite write lock.
+        from app.api.tasks import _create_lock
+        with _create_lock:
+            session.execute(text("BEGIN IMMEDIATE"))
+            fingerprint = json.dumps([url, body.account_id], ensure_ascii=False)
+            previous = session.get(DesktopTaskRequest, (user.id, body.idempotency_key))
+            if previous:
+                if previous.request_body != fingerprint:
+                    raise HTTPException(409, "同一提交标识对应的商品链接不同")
+                task = session.get(Task, previous.task_id)
+                if not task:
+                    raise HTTPException(409, "该采集任务已删除，请使用新的提交标识")
+                return {"task_id": task.id, "status": task.status}
+            task = create_task_core(session, user.id, url, body.account_id, commit=False)
+            session.add(DesktopTaskRequest(user_id=user.id, request_key=body.idempotency_key,
+                                          request_body=fingerprint, task_id=task.id))
+            session.commit()
+            return {"task_id": task.id, "status": task.status}
 
 
 @router.get("/v1/tasks", summary="任务列表", tags=["任务"])
@@ -672,7 +692,7 @@ def custom_openapi():
     schema["security"] = [{"bearer": []}]
     # 每条接口都显式写 security，Apifox 导入后能直接挂上 Bearer
     for path, item in schema["paths"].items():
-        needs_auth = not path.startswith("/oauth/")
+        needs_auth = not path.startswith(("/oauth/", "/desktop/"))
         for operation in item.values():
             if isinstance(operation, dict):
                 operation["security"] = [{"bearer": []}] if needs_auth else []
@@ -681,3 +701,6 @@ def custom_openapi():
 
 
 open_app.openapi = custom_openapi
+
+from app.api.desktop_auth import router as desktop_router
+open_app.include_router(desktop_router)

@@ -1,0 +1,18 @@
+{
+  "app/api/open_api.py": {
+    "baseline": "e17b2862fa6651aaef064c044ba44607d072de89cb26aa315a1d5f669948818b",
+    "modified": "da105b05974ea2b4570bffd5ca43554a32ba51692467ecb09518ca8d32b0b6bb"
+  },
+  "app/api/tasks.py": {
+    "baseline": "9b594af97cb23ab77c2b7965e478eebdfe3ddf8a52d74a34d66be574e9057869",
+    "modified": "377169f777e4627c52083483fe5052a39b2e4061f0fc3bc7ec73e1f794a3c4e3"
+  },
+  "app/models.py": {
+    "baseline": "9a23d3b1bc6893221f777c6634c85e434fa2830d60b0e010ed20ef8daa5acc39",
+    "modified": "c281c894fc92b98a389b1c5b5eacaca65606abe4bc0df8f1f03d7c2ce9d11e7f"
+  },
+  "app/api/desktop_auth.py": {
+    "baseline": null,
+    "modified": "09b614c3a779d1bebf1ae9e1db09895b0ea71b462259362f6d9c59e5b69ed080"
+  }
+}

@@ -1,3 +1,4 @@
 PyInstaller==6.20.0
-pystray==0.19.5
+pywebview==6.2.1
 Pillow==12.3.0
+pystray==0.19.5

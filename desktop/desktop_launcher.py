@@ -16,15 +16,14 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
-import webbrowser
 
 from main import APIError, Scheduler, Server, default_data_dir, scheduler_loop
 from service_version import SERVICE_ID, VERSION
 
-TITLE = "朝杨网络上架调度"
+TITLE = "晋安恒东手机壳搬货"
 
 
 def dialog(text: str, *, question: bool = False, error: bool = False) -> bool:
@@ -121,13 +120,14 @@ def stop_service(data_dir: Path, confirm=dialog, notify=dialog) -> int:
             state = http_json(info["url"] + "/api/v1/status", timeout=1)
         except (URLError, TimeoutError, OSError):
             status_unavailable = True
-    active = state.get("activeRun")
-    message = "确认立即关闭本地调度服务？\n关闭后不再自动触发应用；浏览器和影刀不会被关闭。"
+    active = state.get("assistant", {})
+    active = active if active.get("runId") else None
+    message = "确认退出搬货软件？\n退出后暂停采集和上架排队；影刀中正在执行的操作需要单独停止。"
     if active:
-        message += f"\n\n当前任务：{active['appId']}（{active['status']}）。\n影刀可能继续运行，期间心跳和结果回报会中断。"
+        message += f"\n\n当前上架助手状态：{active['status']}。\n影刀可能继续运行，期间心跳和结果回报会中断。"
     elif status_unavailable:
         message += "\n\n当前任务状态读取超时或失败。影刀可能继续运行，期间心跳和结果回报会中断。"
-    message += "\n未完成的上传会中断，请下次启动后重新上传；已保存的材料保留。"
+    message += "\n商品资料和进度已保留，下次打开后继续处理。"
     if not confirm(message, question=True):
         return 0
     http_json(info["url"] + "/api/v1/service/shutdown",
@@ -138,7 +138,7 @@ def stop_service(data_dir: Path, confirm=dialog, notify=dialog) -> int:
         lock = InstanceLock(data_dir / "service-control" / "service.lock")
         if lock.acquire():
             lock.release()
-            notify("服务已关闭。下次双击“启动服务.exe”即可重新启动。")
+            notify("搬货软件已退出。下次双击“晋安恒东手机壳搬货.exe”即可继续。")
             return 0
         time.sleep(0.2)
     raise RuntimeError("关闭请求已发送，服务仍在结束文件或数据库操作。请查看日志后再启动。")
@@ -160,7 +160,7 @@ class LogStream:
 def configure_logging(data_dir: Path):
     logs = data_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger("chaoyang.desktop")
+    logger = logging.getLogger("jinan.desktop")
     logger.setLevel(logging.INFO)
     logger.propagate = False
     handler = RotatingFileHandler(logs / "service.log", maxBytes=2*1024*1024, backupCount=5, encoding="utf-8")
@@ -172,7 +172,7 @@ def configure_logging(data_dir: Path):
 
 
 class DesktopService:
-    def __init__(self, data_dir: Path, port: int = 8787):
+    def __init__(self, data_dir: Path, port: int = 8788):
         self.data_dir = data_dir.resolve()
         self.port = port
         self.url = f"http://127.0.0.1:{port}"
@@ -198,7 +198,7 @@ class DesktopService:
                     info = read_instance(self.data_dir)
                     health = http_json(info["url"] + "/api/v1/health", timeout=0.5) if info else {}
                     if same_instance(info, health) and health.get("ready"):
-                        webbrowser.open(info["url"])
+                        open_desktop(info["url"])
                         return False
                     if health.get("stopping"):
                         raise RuntimeError("服务正在关闭，请稍后重新启动")
@@ -218,7 +218,7 @@ class DesktopService:
                 except (URLError, OSError, ValueError):
                     health = {}
                 if health.get("serviceId") == SERVICE_ID and health.get("ready"):
-                    webbrowser.open(self.url)
+                    open_desktop(self.url)
                     self.lock.release()
                     return False
                 raise RuntimeError(f"端口 {self.port} 已被其他程序或旧版服务占用。请先关闭它，再重新启动；程序没有切换端口。") from error
@@ -289,49 +289,48 @@ def tray_icon_image():
     return image
 
 
+def open_desktop(url):
+    import webview
+    window = webview.create_window(TITLE, url, width=1200, height=850, min_size=(850, 600))
+    webview.start(gui="edgechromium")
+
+
 def run_tray(service: DesktopService) -> None:
     import pystray
-    logger = logging.getLogger("chaoyang.desktop")
+    import webview
+    window = webview.create_window(TITLE, service.url, width=1200, height=850, min_size=(850, 600))
 
-    def stop_from_tray(icon, item):
-        try:
-            stop_service(service.data_dir)
-        except Exception as error:
-            logger.exception("停止服务失败")
-            dialog(str(error), error=True)
+    def show_window():
+        window.show()
+        window.restore()
 
-    icon = pystray.Icon("ChaoyangScheduler", tray_icon_image(), f"{TITLE} v{VERSION}", menu=pystray.Menu(
-        pystray.MenuItem("打开网页", lambda: webbrowser.open(service.url), default=True),
-        pystray.MenuItem("打开日志目录", lambda: os.startfile(service.data_dir / "logs")),
-        pystray.Menu.SEPARATOR,
-        pystray.MenuItem("退出服务", lambda: threading.Thread(target=stop_from_tray, args=(icon, None), daemon=True).start()),
+    def exit_app():
+        if dialog("确认退出搬货软件？\n退出后暂停采集和上架排队，影刀正在执行的操作需要单独停止。", question=True):
+            service.begin_shutdown()
+
+    icon = pystray.Icon("JinanHengdongPhonecaseTransfer", tray_icon_image(), TITLE, menu=pystray.Menu(
+        pystray.MenuItem("打开搬货", show_window, default=True),
+        pystray.MenuItem("退出搬货", lambda: threading.Thread(target=exit_app, daemon=True).start()),
     ))
 
-    def finish():
+    def closing():
+        if service.stopping.is_set():
+            return True
+        if icon.visible:
+            window.hide()
+            return False
+
+    window.events.closing += closing
+    def watch():
         service.stopping.wait()
-        try:
-            service.close()
-            logger.info("服务已关闭")
-        finally:
-            icon.stop()
-
-    closer = threading.Thread(target=finish, name="shutdown")
-
-    def setup(tray):
-        tray.visible = True
-        closer.start()
-        health = http_json(service.url + "/api/v1/health")
-        if health.get("ready") and health.get("instanceId") == service.server.instance_id:
-            webbrowser.open(service.url)
-
+        window.destroy()
+    threading.Thread(target=watch, daemon=True).start()
     try:
-        icon.run(setup=setup)
+        icon.run_detached()
+        webview.start(gui="edgechromium")
     finally:
-        service.begin_shutdown()
-        if closer.ident:
-            closer.join()
-        else:
-            service.close()
+        icon.stop()
+        service.close()
 
 
 def main() -> int:
@@ -339,7 +338,7 @@ def main() -> int:
     parser.add_argument("--stop", action="store_true")
     # Retained for isolated diagnostics; normal users always use defaults.
     parser.add_argument("--data-dir", type=Path, default=default_data_dir())
-    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--port", type=int, default=8788)
     args = parser.parse_args()
     data_dir = args.data_dir.expanduser().resolve()
     service = None
@@ -359,7 +358,7 @@ def main() -> int:
     except Exception as error:
         if service and service.ready:
             service.close()
-        logging.getLogger("chaoyang.desktop").exception("启动或关闭服务失败")
+        logging.getLogger("jinan.desktop").exception("启动或关闭服务失败")
         dialog(f"{error}\n\n数据和日志目录：{data_dir}", error=True)
         return 1
 

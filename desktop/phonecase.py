@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from phonecase_attributes import apply_attributes
 from cloud_product import filename_text, stable_id
+from price_groups import with_price_groups
 
 
 def encode(value):
@@ -115,7 +116,7 @@ class LinkProducts:
     def root(self, batch_id):
         return self.scheduler.batches_dir / batch_id / "p4"
 
-    def create(self, source_key, source, materials):
+    def create(self, source_key, source, materials, settings=None):
         """materials are already verified cached images, never paths from cloud JSON."""
         with self.scheduler._lock:
             with self.scheduler._connection() as c:
@@ -152,6 +153,10 @@ class LinkProducts:
                 "template": {}, "pricing": {"multiplier": "1", "adjustment": "0"},
                 "target": {"shopId": "", "shippingTemplate": "", "stock": 1, "attributes": {}, "dimensionMap": {}}}
             document.update(styleCode=style_code, materialDir=str(folder.resolve()))
+            if settings:
+                document.update(ownerId=settings["owner"], transferItemId=settings["id"])
+                document["pricing"] = {"multiplier": "1", "adjustment": settings["adjustment"]}
+                document["target"]["stock"] = settings["stock"]
             document = apply_attributes(document)
             document, _ = prepare(document, root)
             with self.scheduler._transaction() as c:
@@ -206,6 +211,8 @@ class LinkProducts:
 
     def enqueue(self, product_id):
         row = self.get(product_id)
+        if row["state"] in ("queued", "claimed", "publishing", "success"):
+            return row
         if row["state"] != "confirmed":
             raise self.Error(409, "请先确认本次上架资料")
         if digest(row["document"]) != row["snapshot_hash"]:
@@ -219,6 +226,7 @@ class LinkProducts:
                 (str(self.root(batch_id).resolve()), encode({"ok": True, "mode": "link", "listingRelative": "手机壳", "products": ["手机壳/" + row["document"].get("styleCode", product_id)]}), batch_id))
             from main import timestamp, now_local
             c.execute("UPDATE batches SET status='submitted',submitted_at=? WHERE id=?", (timestamp(), batch_id))
+            c.execute("UPDATE night_queue SET status='completed' WHERE batch_id=? AND status IN ('queued','running')", (batch_id,))
             queue_id = now_local().isoformat(timespec="microseconds") + "-link-" + uuid.uuid4().hex
             c.execute("INSERT INTO night_runs (run_date,status,queue_mode,created_at,message) VALUES (?,'queued','fifo',?,'手机壳确认发布')", (queue_id, timestamp()))
             c.execute("INSERT INTO night_queue (run_date,position,batch_id,status) VALUES (?,0,?,'queued')", (queue_id, batch_id))
@@ -252,7 +260,7 @@ class LinkProducts:
             if digest(doc) != row["snapshot_hash"]:
                 raise self.Error(409, "本次上架资料版本已变化")
             return {"products": [{"id": row["id"], "revision": row["revision"], "state": row["state"],
-                                  "snapshotHash": row["snapshot_hash"], "productId": row["id"], **doc}]}
+                                  "snapshotHash": row["snapshot_hash"], "productId": row["id"], **with_price_groups(doc)}]}
 
     def product_event(self, run_id, token, product_id, payload):
         event = payload.get("status")
@@ -270,8 +278,8 @@ class LinkProducts:
             if event == "success" and (row["state"] != "publishing" or not listing_id):
                 raise self.Error(422, "成功回报须有发布开始记录和抖店商品 ID")
             if event == "publishing":
-                if row["state"] != "claimed" or row["publish_attempts"] >= 3:
-                    raise self.Error(409, "发布已开始或尝试次数已用完，请核实商品状态")
+                if row["state"] != "claimed":
+                    raise self.Error(409, "发布已开始，请核实商品状态")
                 c.execute("UPDATE link_products SET publish_attempts=publish_attempts+1 WHERE id=?", (product_id,))
             if event == "failed" and row["state"] == "publishing":
                 event = "pending_verification"
