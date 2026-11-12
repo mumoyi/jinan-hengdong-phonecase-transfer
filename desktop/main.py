@@ -28,7 +28,7 @@ except ImportError:  # pragma: no cover - Python builds without zoneinfo
     ZoneInfo = None  # type: ignore[assignment,misc]
 
 
-SERVICE_NAME = "晋安恒东手机壳搬货"
+SERVICE_NAME = "手机壳搬货"
 try:
     TIMEZONE = ZoneInfo("Asia/Shanghai") if ZoneInfo else timezone(timedelta(hours=8))
 except Exception:  # tzdata is absent in some embedded Windows Python builds.
@@ -39,7 +39,7 @@ HANDOFF_DELAY_SECONDS = 10
 SIGNAL_RETRY_SECONDS = 30
 MAX_SIGNAL_RETRIES = 3
 
-APPS = [{"id": "p4", "name": "晋安恒东手机壳搬货"}]
+APPS = [{"id": "p4", "name": "手机壳搬货"}]
 APP_IDS = [app["id"] for app in APPS]
 DEFAULT_RULES = {"p4": {}}
 

@@ -25,7 +25,7 @@ def handle_get(handler, parsed):
     elif path == "/api/v1/transfer/logs":
         # Only business events; never export account DB, run tokens or raw credentials.
         state = service.state()
-        report = {"service":"晋安恒东手机壳搬货", "assistant":state["assistant"],
+        report = {"service":"手机壳搬货", "assistant":state["assistant"],
                   "flowErrors":handler.scheduler.flow_errors(),
                   "items":[{k:v for k,v in item.items() if k in ("id","status","message","productState","productMessage")} for item in state["items"]]}
         handler.send_response(200)

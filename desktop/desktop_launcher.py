@@ -23,7 +23,7 @@ from urllib.request import Request, urlopen
 from main import APIError, Scheduler, Server, default_data_dir, scheduler_loop
 from service_version import SERVICE_ID, VERSION
 
-TITLE = "晋安恒东手机壳搬货"
+TITLE = "手机壳搬货"
 
 
 def dialog(text: str, *, question: bool = False, error: bool = False) -> bool:
@@ -138,7 +138,7 @@ def stop_service(data_dir: Path, confirm=dialog, notify=dialog) -> int:
         lock = InstanceLock(data_dir / "service-control" / "service.lock")
         if lock.acquire():
             lock.release()
-            notify("搬货软件已退出。下次双击“晋安恒东手机壳搬货.exe”即可继续。")
+            notify("搬货软件已退出。下次双击“手机壳搬货.exe”即可继续。")
             return 0
         time.sleep(0.2)
     raise RuntimeError("关闭请求已发送，服务仍在结束文件或数据库操作。请查看日志后再启动。")
@@ -289,6 +289,24 @@ def tray_icon_image():
     return image
 
 
+def require_webview_runtime():
+    import webview
+    loader = Path(webview.__file__).parent / 'lib/runtimes/win-x64/native/WebView2Loader.dll'
+    library = ctypes.WinDLL(str(loader))
+    available = library.GetAvailableCoreWebView2BrowserVersionString
+    available.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p)]
+    available.restype = ctypes.c_long
+    version = ctypes.c_void_p()
+    result = available(None, ctypes.byref(version))
+    installed = result == 0 and bool(version.value)
+    if version.value:
+        free = ctypes.windll.ole32.CoTaskMemFree
+        free.argtypes = [ctypes.c_void_p]
+        free(version)
+    if not installed:
+        raise RuntimeError('缺少 Microsoft Edge WebView2 运行时，请联系维护人员安装微软官方 WebView2 Evergreen Runtime 后重新打开软件。')
+
+
 def open_desktop(url):
     import webview
     window = webview.create_window(TITLE, url, width=1200, height=850, min_size=(850, 600))
@@ -348,6 +366,7 @@ def main() -> int:
     try:
         if args.stop:
             return stop_service(data_dir)
+        require_webview_runtime()
         service = DesktopService(data_dir, args.port)
         if not service.start():
             return 0

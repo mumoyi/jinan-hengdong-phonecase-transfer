@@ -61,7 +61,7 @@ class LifecycleTests(unittest.TestCase):
                 watcher.join(5)
                 self.assertEqual(code,0);self.assertFalse(watcher.is_alive())
                 self.assertFalse(read_instance(root))
-                self.assertIn('晋安恒东手机壳搬货.exe',messages[-1])
+                self.assertIn('手机壳搬货.exe',messages[-1])
             finally:service.close()
             restarted=DesktopService(root,0)
             try:self.assertTrue(restarted.start())

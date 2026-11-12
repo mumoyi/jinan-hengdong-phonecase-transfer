@@ -1,8 +1,8 @@
-# 晋安恒东手机壳搬货
+# 手机壳搬货
 
 独立桌面项目，HTTP 8788，当前仅支持抖音采集。项目不会迁移朝杨服务的账号、数据库、触发器或任务。
 
-当前版本：1.0.8。支持批量链接、统一调价、自动或确认后上架、同价 SKU 分组填写、逐商品采集进度，以及任务重置（重新采集或重新上架）。
+当前版本：1.0.10。支持批量链接、统一调价、自动或确认后上架、同价 SKU 分组填写、逐商品采集进度，以及任务重置（重新采集或重新上架）。
 
 - `desktop/`：本地服务、WebView2 窗口、批量搬货界面。
 - `cloud/`：以原 dy-sku 为基线的云端源码副本。
@@ -23,6 +23,10 @@ py -3.12 -m venv .venv
 .venv\Scripts\python.exe desktop\build_release.py
 ```
 
-日常数据目录：`%LOCALAPPDATA%\JinanHengdongPhonecaseTransfer`。停止命令：`晋安恒东手机壳搬货.exe --stop`，只操作同一数据目录下的新服务实例。
+日常数据目录：`%LOCALAPPDATA%\JinanHengdongPhonecaseTransfer`。停止命令：`手机壳搬货.exe --stop`，只操作同一数据目录下的新服务实例。
 
 开发用 `--data-dir`、`--port` 允许隔离测试。交付包始终使用 8788 和新数据目录。首次运行需 WebView2 Runtime。
+
+客户交付只发送 `release/手机壳搬货-windows-x64.zip`。软件内置生产云端地址，登录、采集、下载与本地影刀联动均保留。包内仅有 exe、`_internal`、`使用说明.txt` 和 `停止搬货.cmd`；维护文档和源码不随包交付。
+
+构建在 `.packaging-build` 临时目录完成，检查 ZIP 后覆盖固定 ZIP、解压目录、校验文件及 `build-info.json`。失败保留上次交付，占用时提示后退出；构建不停止运行服务、不更改运行数据。不要再向新的 `release-*` 目录发布。版本号在 `desktop/service_version.py` 中随发布更新，交付文件名保持不变。

@@ -340,7 +340,7 @@ class DesktopTests(unittest.TestCase):
         thread=threading.Thread(target=server.serve_forever);thread.start()
         base='http://127.0.0.1:'+str(server.server_port)
         try:
-            with urlopen(base+'/') as r: self.assertIn('晋安恒东'.encode(),r.read())
+            with urlopen(base+'/') as r: self.assertIn('手机壳搬货'.encode(),r.read())
             settings={'priceAdjustment':'-2.555','stock':888,'confirmBeforePublish':True}
             with urlopen(Request(base+'/api/v1/transfer/settings',data=json.dumps(settings).encode(),headers={'Content-Type':'application/json'})) as r:
                 saved=json.load(r)
