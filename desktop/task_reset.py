@@ -32,12 +32,21 @@ def reset_options(item, product):
 
 def reset_task(service, item_id, payload):
     scheduler = service.scheduler
+    scheduler.media.guard()
     mode, generation, request_id = payload.get('mode'), payload.get('generation'), payload.get('requestId')
     if mode not in ('recollect','republish') or type(generation) is not int or generation < 1:
         raise service.Error(400, '请选择重置方式并刷新任务')
     if not isinstance(request_id,str) or not 1 <= len(request_id) <= 128 or 'runId' not in payload:
         raise service.Error(400, '请刷新后重置任务')
     fingerprint = encode([item_id, mode, generation, payload['runId']])
+    # A retried response must not wait behind a long image restoration download.
+    owner = service.owner()
+    with scheduler._connection() as c:
+        replay = c.execute('SELECT request_body,response FROM transfer_resets WHERE owner=? AND request_id=?', (owner,request_id)).fetchone()
+    if replay:
+        if replay['request_body'] != fingerprint:
+            raise service.Error(409, '同一操作标识不能用于其他重置')
+        return json.loads(replay['response'])
     with scheduler.cloud_imports.lock, scheduler._lock:
         signals = []
         owner = service.owner()
@@ -59,6 +68,8 @@ def reset_task(service, item_id, payload):
                 raise service.Error(409, '任务已变化，请刷新后操作')
             if mode not in reset_options(item, product):
                 raise service.Error(409, '已上架或发布结果待核实，请先查看商品结果')
+            if product and scheduler.media.state(product['id'])['state']=='restoring':
+                raise service.Error(409,'正在恢复图片，请稍候')
             from main import timestamp
             if product:
                 # Do not call cancel(), which advances other work before reset commits.
@@ -83,9 +94,13 @@ def reset_task(service, item_id, payload):
                 c.execute("UPDATE link_products SET state='confirmed',run_id=NULL,message='' WHERE id=?", (product['id'],))
                 frozen = dict(product)
                 frozen['document'] = document
-                scheduler.links.enqueue_in_transaction(c, frozen)
+                frozen['state'] = 'confirmed'
+                if scheduler.media.missing(frozen):
+                    scheduler.media.request_restore(frozen,owner,connection=c)
+                else:
+                    scheduler.links.enqueue_in_transaction(c, frozen)
                 c.execute("UPDATE transfer_items SET generation=?,status='ready',attempts=0,next_poll=0,message='',progress_text='' WHERE id=?", (next_generation,item_id))
-                message = '已重新排队上架'
+                message = '恢复图片后上架' if scheduler.media.missing(frozen) else '已重新排队上架'
             else:
                 batch_id = 'transfer-' + uuid.uuid4().hex
                 collection_key = uuid.uuid4().hex

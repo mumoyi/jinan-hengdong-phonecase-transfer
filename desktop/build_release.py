@@ -74,12 +74,12 @@ def publish(staging, output):
         for name in OUTPUTS:
             os.replace(staging / name, output / name)
             installed.append(name)
-    except OSError:
+    except OSError as exc:
         for name in reversed(installed):
             os.replace(output / name, staging / name)
         for name in reversed(moved):
             os.replace(backup / name, output / name)
-        raise RuntimeError('交付文件替换失败，旧交付包已恢复；请关闭占用程序后重试') from None
+        raise RuntimeError('交付文件替换失败，旧交付包已恢复；请关闭占用程序后重试：'+str(exc)) from None
     shutil.rmtree(backup)
 
 
@@ -98,7 +98,7 @@ def build(staging):
     shutil.copyfile(PROJECT/'docs/使用说明.txt', package/'使用说明.txt')
     licenses=package/"_internal"/"licenses"
     licenses.mkdir(exist_ok=True)
-    for name in ("pywebview","pythonnet","clr_loader","Pillow","pystray","six","pyinstaller"):
+    for name in ("pywebview","pythonnet","clr_loader","Pillow","pystray","six","pyinstaller","xlrd"):
         dist=distribution(name)
         for file in dist.files or []:
             if "license" in Path(file).name.lower() or "copying" in Path(file).name.lower():
@@ -120,7 +120,7 @@ def build(staging):
     checksum=hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix(".zip.sha256").write_text(checksum+"  "+archive.name+"\n",encoding="utf-8")
     (staging/"build-info.json").write_text(json.dumps({"version":VERSION,"python":sys.version,
-        "packages":{n:distribution(n).version for n in ("pywebview","Pillow","pystray","pyinstaller")},
+        "packages":{n:distribution(n).version for n in ("pywebview","Pillow","pystray","pyinstaller","xlrd")},
         "sourceSha256":{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in ROOT.glob("*.py")},
         "zipSha256":checksum},ensure_ascii=False,indent=2),encoding="utf-8")
     return checksum

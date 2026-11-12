@@ -201,7 +201,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.s.transfer.defaults('1')['priceAdjustment'],'8.00')
 
     def test_common_settings_persist_and_only_affect_new_batches(self):
-        saved={'priceAdjustment':'-3.00','confirmBeforePublish':True,'stock':888}
+        saved={'priceAdjustment':'-3.00','confirmBeforePublish':True,'stock':888,'listingBrand':''}
         self.assertEqual(self.s.transfer.save_defaults(saved),saved)
         self.assertEqual(self.count('transfer_items'),0)
         self.s=Scheduler(self.root);self.s.cloud_imports.kick=lambda:None;self.mock_transport()
@@ -344,7 +344,7 @@ class DesktopTests(unittest.TestCase):
             settings={'priceAdjustment':'-2.555','stock':888,'confirmBeforePublish':True}
             with urlopen(Request(base+'/api/v1/transfer/settings',data=json.dumps(settings).encode(),headers={'Content-Type':'application/json'})) as r:
                 saved=json.load(r)
-            self.assertEqual(saved,{**settings,'priceAdjustment':'-2.56'})
+            self.assertEqual(saved,{**settings,'priceAdjustment':'-2.56','listingBrand':''})
             with urlopen(base+'/api/v1/transfer/state') as r:
                 state=json.load(r)
             self.assertEqual(state['defaults'],saved)

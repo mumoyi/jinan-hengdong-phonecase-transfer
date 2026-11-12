@@ -1,0 +1,3 @@
+-r ../desktop/requirements-build.txt
+openpyxl==3.1.5
+xlwt==1.3.0

@@ -94,6 +94,10 @@ class Scheduler:
         self.links = LinkProducts(self, APIError)
         self.cloud_imports = CloudImports(self, APIError)
         self.transfer = Transfers(self, APIError)
+        from media_store import MediaStore
+        self.media = MediaStore(self, APIError)
+        from excel_jobs import ExcelJobs
+        self.excel = ExcelJobs(APIError)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, timeout=30)
@@ -252,7 +256,7 @@ class Scheduler:
             row = connection.execute("SELECT * FROM settings WHERE id = 1").fetchone()
         return {
             "activeProcessNames": json_load(row["active_process_names"], []),
-            "triggerDirectories": {app_id: str(self.signals_dir / app_id) for app_id in APP_IDS},
+            "triggerDirectories": {app_id: self.media.config()['signalDirectory'] if app_id=='p4' and hasattr(self,'media') else str(self.signals_dir / app_id) for app_id in APP_IDS},
             "heartbeatIntervalSeconds": HEARTBEAT_INTERVAL_SECONDS,
             "heartbeatTimeoutSeconds": HEARTBEAT_TIMEOUT_SECONDS,
         }
@@ -299,6 +303,8 @@ class Scheduler:
         if not owner:
             return
         with self._lock:
+            if hasattr(self,'media') and self.media.busy():
+                return
             with self._connection() as connection:
                 active = connection.execute("SELECT active_run_id FROM service_state WHERE id = 1").fetchone()["active_run_id"]
                 if active:
@@ -472,6 +478,7 @@ class Scheduler:
 
     def tick(self, at: datetime | None = None) -> None:
         at = at or now_local()
+        self.media.kick()
         self.cloud_imports.kick()
         self._check_timeout(at)
         self._retry_waiting_signal(at)

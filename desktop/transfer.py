@@ -1,6 +1,7 @@
 """Account-owned batch settings, confirmation and resumable publishing."""
 import json
 import uuid
+from pathlib import Path
 from decimal import ROUND_HALF_UP
 from phonecase import decimal, encode
 from link_input import parse_links
@@ -24,6 +25,7 @@ class Transfers:
             CREATE TABLE IF NOT EXISTS transfer_members(
               batch_id TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY(batch_id,item_id));
             CREATE TABLE IF NOT EXISTS transfer_defaults(owner TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS transfer_brands(owner TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(owner,name));
             """)
             if 'deleted' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
                 c.execute('ALTER TABLE transfer_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
@@ -45,7 +47,20 @@ class Transfers:
     def defaults(self, owner):
         with self.scheduler._connection() as c:
             row = c.execute("SELECT body FROM transfer_defaults WHERE owner=?", (owner,)).fetchone()
-        return json.loads(row[0]) if row else {"priceAdjustment": "0.00", "confirmBeforePublish": False, "stock": 1}
+        return {"priceAdjustment": "0.00", "confirmBeforePublish": False, "stock": 1, "listingBrand": "", **(json.loads(row[0]) if row else {})}
+
+    def brands(self, name=None, remove=False):
+        owner = self.owner()
+        if name is not None:
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+                raise self.Error(400, "请输入品牌名称（最多200字）")
+            with self.scheduler._transaction() as c:
+                if remove:
+                    c.execute('DELETE FROM transfer_brands WHERE owner=? AND name=?', (owner,name.strip()))
+                else:
+                    c.execute('INSERT OR IGNORE INTO transfer_brands VALUES(?,?)', (owner,name.strip()))
+        with self.scheduler._connection() as c:
+            return {'brands':[r[0] for r in c.execute('SELECT name FROM transfer_brands WHERE owner=? ORDER BY rowid', (owner,))]}
 
     def clean_settings(self, payload):
         confirm, stock = payload["confirmBeforePublish"], payload["stock"]
@@ -55,7 +70,10 @@ class Transfers:
             adjustment = format(decimal(payload["priceAdjustment"], "调价金额").quantize(decimal("0.01", "精度"), rounding=ROUND_HALF_UP), ".2f")
         except ValueError as exc:
             raise self.Error(400, str(exc)) from exc
-        return {"priceAdjustment": adjustment, "confirmBeforePublish": confirm, "stock": stock}
+        brand = payload.get('listingBrand', '')
+        if not isinstance(brand,str) or len(brand.strip()) > 200:
+            raise self.Error(400, '品牌名称最多200字')
+        return {"priceAdjustment": adjustment, "confirmBeforePublish": confirm, "stock": stock, "listingBrand":brand.strip()}
 
     def save_defaults(self, payload):
         owner = self.owner()
@@ -65,6 +83,7 @@ class Transfers:
         return settings
 
     def submit(self, payload):
+        self.scheduler.media.guard()
         owner = self.owner()
         raw = payload.get("links", payload.get("text", ""))
         if isinstance(raw, list):
@@ -124,6 +143,7 @@ class Transfers:
         return row
 
     def publish(self, ids, owner=None):
+        self.scheduler.media.guard()
         owner = owner or self.owner()
         if not isinstance(ids, list) or any(not isinstance(v,str) for v in ids):
             raise self.Error(400, "请选择待确认商品")
@@ -136,6 +156,14 @@ class Transfers:
                         visible = c.execute("SELECT 1 FROM transfer_items WHERE product_id=? AND owner=? AND deleted=0 AND status!='duplicate'", (pid,owner)).fetchone()
                     if not visible:
                         raise self.Error(409, "商品记录已删除")
+                    if self.scheduler.media.missing(row):
+                        with self.scheduler._connection() as c:
+                            active = c.execute("SELECT 1 FROM runs WHERE batch_id=? AND status IN ('waiting_claim','running','timeout_waiting_exit')", (row['batch_id'],)).fetchone()
+                        if active:
+                            raise self.Error(409, '请先取消当前运行，再恢复图片')
+                        result = self.scheduler.media.request_restore(row,owner)
+                        results.append({'id':pid,**result})
+                        continue
                     if row['state']=='cancelled':
                         with self.scheduler._transaction() as c:
                             c.execute("UPDATE link_products SET state='confirmed',run_id=NULL,message='' WHERE id=? AND state='cancelled'", (pid,))
@@ -154,6 +182,7 @@ class Transfers:
         return {"items":results}
 
     def retry(self, item_id):
+        self.scheduler.media.guard()
         owner = self.owner()
         with self.scheduler._lock:
             with self.scheduler._connection() as c:
@@ -187,6 +216,8 @@ class Transfers:
                         item = c.execute("SELECT * FROM transfer_items WHERE id=? AND owner=?", (item_id,owner)).fetchone()
                         if not item:
                             raise self.Error(404, "商品记录不存在")
+                        if item['product_id'] and self.scheduler.media.state(item['product_id'])['state']=='restoring':
+                            raise self.Error(409,'正在恢复图片，请稍候')
                         if item['deleted']:
                             results.append({'id':item_id,'deleted':True})
                             continue
@@ -204,7 +235,7 @@ class Transfers:
                                 if active:
                                     c.execute("UPDATE runs SET status='cancelled',finished_at=? WHERE id=?", (timestamp(),active['id']))
                                     c.execute("UPDATE service_state SET active_run_id=NULL WHERE active_run_id=?", (active['id'],))
-                                    (self.scheduler.signals_dir/'p4'/active['trigger_file']).unlink(missing_ok=True)
+                                    (Path(self.scheduler.settings()['triggerDirectories']['p4'])/active['trigger_file']).unlink(missing_ok=True)
                         c.execute("UPDATE transfer_items SET deleted=1 WHERE id=?", (item_id,))
                     results.append({'id':item_id,'deleted':True})
                 except self.Error as exc:
@@ -246,7 +277,7 @@ class Transfers:
             c.execute("UPDATE night_queue SET status='completed' WHERE batch_id=?", (product['batch_id'],))
             c.execute("UPDATE batches SET status='cancelled',completed_at=? WHERE id=?", (timestamp(),product['batch_id']))
             c.execute("UPDATE batch_apps SET status='skipped' WHERE batch_id=?", (product['batch_id'],))
-            (self.scheduler.signals_dir/'p4'/run['trigger_file']).unlink(missing_ok=True)
+            (Path(self.scheduler.settings()['triggerDirectories']['p4'])/run['trigger_file']).unlink(missing_ok=True)
             self.scheduler._log(c, '用户取消本次运行', scope=product['batch_id'], data={'runId':run_id})
         self.scheduler.advance_queue()
         return {'accepted':True,'message':message}
@@ -298,8 +329,11 @@ class Transfers:
             if item["product_id"]:
                 product = self.product(item["product_id"],owner)
                 doc = product["document"]
+                media = self.scheduler.media.state(product['id'])
                 item.update(title=doc.get("title"), productState=product["state"], listingId=product["listing_id"],
                             productMessage=product["message"], thumbnail=next((m["id"] for m in doc["materials"] if m["kind"]=="main"),None))
+                item.update(mediaState=media['state'],mediaMessage=media['message'],listingBrand=doc.get('listingBrand',''))
+                if media['state']!='available':item['thumbnail']=None
                 busy = product['state'] in ('claimed','publishing','pending_verification') or (active and active['batch_id']==product['batch_id'] and active['claimed_at'])
                 item['canDelete'] = item['status']=='duplicate' or not busy
                 item['canTrigger'] = item['status']!='duplicate' and product['state'] in ('queued','cancelled') and not busy
@@ -321,8 +355,10 @@ class Transfers:
             elif item['canCancel'] and active['status']=='timeout_waiting_exit':
                 item['progressText'] = '上架助手未响应'
             item['resetModes'] = reset_options(item, product)
+            if item.get('mediaState')=='restoring':
+                item.update(progressText='恢复图片',resetModes=[],canDelete=False,canTrigger=False)
             item['resetRunId'] = active['id'] if product and active and active['batch_id']==product['batch_id'] else None
         return {"account":cloud.public_config(),"defaults":self.defaults(owner),"items":items,
                 "assistant": {"status":active["status"] if active else ("seen" if latest else "unverified"),
                               "runId":active["id"] if active else None,
-                              "triggerDirectory":str(self.scheduler.signals_dir/"p4")}}
+                              "triggerDirectory":self.scheduler.settings()['triggerDirectories']['p4']}}

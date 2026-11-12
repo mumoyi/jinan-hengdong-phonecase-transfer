@@ -4,6 +4,7 @@ import io
 import json
 import threading
 import time
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
@@ -133,15 +134,18 @@ class CloudImports:
 
     def poll_one(self):
         with self.lock:
+            if self.scheduler.media.busy():
+                return
             owner = self.account_id()
             if not owner:
                 return
             with self.scheduler._connection() as c:
-                found = c.execute("SELECT i.*,b.adjustment,b.confirm_first,b.stock FROM transfer_items i JOIN transfer_batches b ON b.id=i.transfer_batch WHERE i.owner=? AND i.deleted=0 AND i.status IN ('queued','collecting','downloading','preparing','retry_source') AND i.next_poll<=? ORDER BY i.next_poll,i.rowid LIMIT 1", (owner, time.time())).fetchone()
+                found = c.execute("SELECT i.*,b.adjustment,b.confirm_first,b.stock,b.request_body FROM transfer_items i JOIN transfer_batches b ON b.id=i.transfer_batch WHERE i.owner=? AND i.deleted=0 AND i.status IN ('queued','collecting','downloading','preparing','retry_source') AND i.next_poll<=? ORDER BY i.next_poll,i.rowid LIMIT 1", (owner, time.time())).fetchone()
             if not found:
                 self.sync_previous_log(owner)
                 return
             job = dict(found)
+            job['listingBrand'] = json.loads(job['request_body']).get('listingBrand','')
             def progress(**fields):
                 self.update(job['id'], **fields)
                 job.update(fields)
@@ -209,7 +213,7 @@ class CloudImports:
             c.execute("UPDATE transfer_items SET " + ",".join(k+"=?" for k in fields) + " WHERE id=?", (*fields.values(), job_id))
 
     def download_images(self, job_id, result, cache_key=None):
-        cache = self.scheduler.data_dir / "link-cache" / (cache_key or job_id)
+        cache = Path(self.scheduler.media.config()['mediaDirectory']) / "link-cache" / (cache_key or job_id)
         cache.mkdir(parents=True, exist_ok=True)
         materials = []
         total = sum(len(result.get(key) or []) for key in ('main', 'detail', 'skus'))
@@ -237,6 +241,7 @@ class CloudImports:
                         temporary = path.with_suffix(".part")
                         image.convert("RGB").save(temporary, "JPEG", quality=95)
                         temporary.replace(path)
-                materials.append({"kind": kind, "index": index, "path": str(path), "name": row.get("name", "")})
+                self.scheduler.media.register(path,self.account_id(),cache_key=cache_key or job_id,url=url)
+                materials.append({"kind": kind, "index": index, "path": str(path), "name": row.get("name", ""), 'sourceUrl':url})
                 self.update(job_id, progress_text=f"下载图片（{len(materials)}/{total}）")
         return materials

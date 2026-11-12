@@ -114,11 +114,11 @@ class LinkProducts:
             return result
 
     def root(self, batch_id):
-        return self.scheduler.batches_dir / batch_id / "p4"
+        return self.scheduler.media.root(batch_id) if hasattr(self.scheduler,'media') else self.scheduler.batches_dir / batch_id / "p4"
 
     def create(self, source_key, source, materials, settings=None):
         """materials are already verified cached images, never paths from cloud JSON."""
-        with self.scheduler._lock:
+        with self.scheduler.cloud_imports.lock:
             with self.scheduler._connection() as c:
                 existing = c.execute("SELECT id FROM link_products WHERE source_key=?", (source_key,)).fetchone()
             replacing = False
@@ -139,7 +139,7 @@ class LinkProducts:
             for name in ("页面展示主图", "1比1主图", "详情图", "SKU图", "白底图", "材质卖点图"):
                 (folder / name).mkdir(exist_ok=True)
             (folder / "标题.txt").write_text(source.get("title") or "", encoding="utf-8-sig")
-            entries = []
+            entries, auxiliary = [], []
             import shutil
             for item in materials:
                 number = item['index'] + 1
@@ -151,16 +151,20 @@ class LinkProducts:
                     destination = folder / "SKU图" / f"SKU-{style_code}-{number:02d}-{filename_text(item.get('name'))}.jpg"
                 shutil.copyfile(item["path"], destination)
                 if item['kind'] == 'main':
-                    shutil.copyfile(destination, folder / "1比1主图" / f"主图 ({number}).jpg")
+                    extra = folder / "1比1主图" / f"主图 ({number}).jpg"
+                    shutil.copyfile(destination, extra)
+                    auxiliary.append({'kind':'main-copy','relativePath':extra.relative_to(root).as_posix(),
+                                      'sourceUrl':item.get('sourceUrl',''),'sha256':hashlib.sha256(extra.read_bytes()).hexdigest()})
                 entries.append({"id": f"{item['kind']}:{item['index']}", "kind": item["kind"],
                     "relativePath": destination.relative_to(root).as_posix(),
-                    "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()})
+                    "sha256": hashlib.sha256(destination.read_bytes()).hexdigest(), 'sourceUrl':item.get('sourceUrl','')})
             document = {"originalSource": copy.deepcopy(source), "source": source, "title": source.get("title", ""), "materials": entries,
                 "template": {}, "pricing": {"multiplier": "1", "adjustment": "0"},
                 "target": {"shopId": "", "shippingTemplate": "", "stock": 1, "attributes": {}, "dimensionMap": {}}}
-            document.update(styleCode=style_code, materialDir=str(folder.resolve()))
+            document.update(styleCode=style_code, materialDir=str(folder.resolve()), auxiliaryMaterials=auxiliary)
             if settings:
                 document.update(ownerId=settings["owner"], transferItemId=settings["id"])
+                document['listingBrand'] = settings.get('listingBrand','')
                 document["pricing"] = {"multiplier": "1", "adjustment": settings["adjustment"]}
                 document["target"]["stock"] = settings["stock"]
             document = apply_attributes(document)
@@ -170,7 +174,9 @@ class LinkProducts:
                     c.execute("UPDATE link_products SET source_key=? WHERE id=? AND source_key=? AND state='cancelled'",
                               ('archived:'+current['id'],current['id'],source_key))
                 c.execute("INSERT INTO link_products (id,batch_id,source_key,document) VALUES (?,?,?,?)", (pid, batch_id, source_key, encode(document)))
-            return self.get(pid)
+            product = self.get(pid)
+            self.scheduler.media.register_product(product)
+            return product
 
     def save(self, product_id, revision, document):
         if not isinstance(document, dict):
@@ -180,7 +186,7 @@ class LinkProducts:
             raise self.Error(409, "商品已进入执行队列，资料已冻结")
         # The downloaded media inventory is owned by the service.
         document["materials"] = row["document"]["materials"]
-        for key in ("styleCode", "materialDir"):
+        for key in ("styleCode", "materialDir", "listingBrand", "auxiliaryMaterials"):
             if key in row["document"]:
                 document[key] = row["document"][key]
             else:

@@ -307,16 +307,23 @@ def require_webview_runtime():
         raise RuntimeError('缺少 Microsoft Edge WebView2 运行时，请联系维护人员安装微软官方 WebView2 Evergreen Runtime 后重新打开软件。')
 
 
+class FolderPicker:
+    def choose_folder(self):
+        import webview
+        result = webview.windows[0].create_file_dialog(webview.FileDialog.FOLDER)
+        return result[0] if result else None
+
+
 def open_desktop(url):
     import webview
-    window = webview.create_window(TITLE, url, width=1200, height=850, min_size=(850, 600))
+    window = webview.create_window(TITLE, url, width=1200, height=850, min_size=(850, 600), js_api=FolderPicker())
     webview.start(gui="edgechromium")
 
 
 def run_tray(service: DesktopService) -> None:
     import pystray
     import webview
-    window = webview.create_window(TITLE, service.url, width=1200, height=850, min_size=(850, 600))
+    window = webview.create_window(TITLE, service.url, width=1200, height=850, min_size=(850, 600), js_api=FolderPicker())
 
     def show_window():
         window.show()

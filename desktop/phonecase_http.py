@@ -20,6 +20,14 @@ def handle_get(handler, parsed):
     service = handler.scheduler.transfer
     if path == "/api/v1/transfer/state":
         handler._json(200,service.state())
+    elif path == '/api/v1/transfer/brands':
+        handler._json(200,service.brands())
+    elif path == '/api/v1/transfer/directories':
+        handler._json(200,handler.scheduler.media.public(service.owner()))
+    elif path == '/api/v1/transfer/media/preview':
+        handler._json(200,handler.scheduler.media.cleanup_preview(service.owner()))
+    elif match := re.fullmatch(r'/api/v1/transfer/excel/([a-f0-9]+)',path):
+        handler._json(200,handler.scheduler.excel.get(service.owner(),match[1]))
     elif path == "/api/v1/transfer/errors":
         handler._json(200,{"events":handler.scheduler.flow_errors()})
     elif path == "/api/v1/transfer/logs":
@@ -38,7 +46,7 @@ def handle_get(handler, parsed):
     elif match := re.fullmatch(r"/api/v1/transfer/products/([a-z0-9-]+)(/image)?",path):
         row = service.product(match[1])
         if not match[2]:
-            handler._json(200,{**row, "document": with_price_groups(row["document"])})
+            handler._json(200,{**row, "document": with_price_groups(row["document"]), 'media':handler.scheduler.media.state(row['id'])})
         else:
             image_id = parse_qs(parsed.query).get("id",[""])[0]
             material = next((m for m in row["document"]["materials"] if m["id"]==image_id),None)
@@ -64,10 +72,26 @@ def handle_post(handler,path):
         return True
     if not path.startswith("/api/v1/transfer/"):
         return False
-    body = handler._body_json(max_bytes=4_000_000)
+    body = handler._body_json(max_bytes=29_000_000 if path=='/api/v1/transfer/excel' else 4_000_000)
     scheduler = handler.scheduler
     service = scheduler.transfer
-    if path == "/api/v1/transfer/login":
+    if path == '/api/v1/transfer/excel':
+        result = scheduler.excel.submit(service.owner(),body)
+    elif path == '/api/v1/transfer/brands':
+        result = service.brands(body.get('name'),body.get('remove') is True)
+    elif path == '/api/v1/transfer/directories':
+        result = scheduler.media.directories(body)
+    elif path == '/api/v1/transfer/directories/open':
+        service.owner()
+        field=body.get('field')
+        if field not in ('mediaDirectory','signalDirectory'):raise service.Error(400,'请选择目录')
+        import os
+        os.startfile(scheduler.media.config()[field])
+        result={'opened':True}
+    elif path == '/api/v1/transfer/media/cleanup':
+        result = scheduler.media.enqueue(service.owner(),'cleanup',{},body.get('requestId'))
+        scheduler.media.kick()
+    elif path == "/api/v1/transfer/login":
         try:
             result = scheduler.cloud_imports.login(str(body.get("username","")),str(body.get("password","")))
         except (CloudError, OSError, ValueError) as exc:
@@ -91,9 +115,11 @@ def handle_post(handler,path):
             result = service.publish(body.get("productIds",[]))
     elif path == "/api/v1/transfer/items/delete":
         with scheduler.cloud_imports.lock:
+            scheduler.media.guard()
             result = service.remove(body.get("itemIds",[]))
     elif path == "/api/v1/transfer/items/start":
         with scheduler.cloud_imports.lock:
+            scheduler.media.guard()
             result = service.start_items(body.get("itemIds",[]))
     elif match := re.fullmatch(r"/api/v1/transfer/items/([a-f0-9]+)/trigger",path):
         with scheduler.cloud_imports.lock:

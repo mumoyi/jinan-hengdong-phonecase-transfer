@@ -90,6 +90,9 @@ def apply_attributes(document):
     # The stored original is supplied by the server, not an editable mapping body.
     source = doc.get("originalSource", doc.get("source", {}))
     values, matches = map_attributes(source)
+    if doc.get('listingBrand'):
+        values['品牌'] = doc['listingBrand']
+        matches['品牌'] = {'status':'listing_setting','sourceNames':[]}
     doc["template"] = fixed_template(doc.get("template") or {})
     doc.setdefault("target", {})["attributes"] = copy.deepcopy(values)
     doc["categoryAttributes"] = values
