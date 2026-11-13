@@ -22,6 +22,8 @@ def handle_get(handler, parsed):
         handler._json(200,service.state())
     elif path == '/api/v1/transfer/brands':
         handler._json(200,service.brands())
+    elif path == '/api/v1/transfer/manufacturers':
+        handler._json(200,service.manufacturers())
     elif path == '/api/v1/transfer/directories':
         handler._json(200,handler.scheduler.media.public(service.owner()))
     elif path == '/api/v1/transfer/media/preview':
@@ -79,6 +81,8 @@ def handle_post(handler,path):
         result = scheduler.excel.submit(service.owner(),body)
     elif path == '/api/v1/transfer/brands':
         result = service.brands(body.get('name'),body.get('remove') is True)
+    elif path == '/api/v1/transfer/manufacturers':
+        result = service.manufacturers(body.get('name'),body.get('remove') is True)
     elif path == '/api/v1/transfer/directories':
         result = scheduler.media.directories(body)
     elif path == '/api/v1/transfer/directories/open':

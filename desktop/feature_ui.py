@@ -7,6 +7,7 @@ SETTINGS = r'''
 <div class="row"><span id="cleanupSize">点击查看可清理空间</span><button id="previewCleanup" class="secondary">查看空间</button><button id="cleanupImages" class="secondary">清理图片</button></div>
 '''
 BRAND = r'''<div class="row"><label>上架品牌 <input id="listingBrand" list="brandOptions" placeholder="留空沿用采集品牌"><datalist id="brandOptions"></datalist></label><button id="addBrand" class="secondary">加入常用</button><button id="deleteBrand" class="secondary">删除常用</button></div>'''
+BRAND += r'''<div class="row"><label>生产厂家 <input id="listingManufacturer" list="manufacturerOptions" placeholder="留空沿用采集厂家"><datalist id="manufacturerOptions"></datalist></label><button id="addManufacturer" class="secondary">加入常用</button><button id="deleteManufacturer" class="secondary">删除常用</button></div><div class="row"><label><input id="sortModelsDescending" type="checkbox">机型数字倒序</label></div><p class="muted">同颜色的全部机型按最高来源价调价。</p>'''
 EXCEL = r'''<input id="excelFile" type="file" accept=".xlsx,.xls" hidden><button id="importExcel" class="secondary">导入 Excel</button>'''
 DIALOG = r'''<dialog id="excelDialog"><h2>导入商品链接</h2><p id="excelName"></p><div id="excelSheets" class="row"></div><button id="scanExcel" class="secondary">读取所选表</button><p id="excelSummary"></p><div id="excelPreview" class="scroll" style="max-height:350px"></div><div class="row"><button id="addExcelLinks" disabled>加入链接</button><button id="closeExcel" class="secondary">取消</button></div></dialog>'''
 SCRIPT = r'''
@@ -15,6 +16,9 @@ const bytesText=n=>n>=1073741824?(n/1073741824).toFixed(2)+' GB':(n/1048576).toF
 async function loadBrands(){const r=await api('brands');$('brandOptions').replaceChildren();for(const name of r.brands){const o=node('option');o.value=name;$('brandOptions').append(o)}}
 $('addBrand').onclick=()=>action(async()=>{await api('brands',{name:$('listingBrand').value});await loadBrands();notify('已加入常用品牌')});
 $('deleteBrand').onclick=()=>action(async()=>{await api('brands',{name:$('listingBrand').value,remove:true});await loadBrands();notify('已删除常用选项，上架品牌未改变')});
+async function loadManufacturers(){const r=await api('manufacturers');$('manufacturerOptions').replaceChildren();for(const name of r.manufacturers){const o=node('option');o.value=name;$('manufacturerOptions').append(o)}}
+$('addManufacturer').onclick=()=>action(async()=>{await api('manufacturers',{name:$('listingManufacturer').value});await loadManufacturers();notify('已加入常用厂家')});
+$('deleteManufacturer').onclick=()=>action(async()=>{await api('manufacturers',{name:$('listingManufacturer').value,remove:true});await loadManufacturers();notify('已删除常用选项，生产厂家未改变')});
 for(const id of ['mediaDirectory','signalDirectory'])$(id).oninput=()=>{directoryDirty=true};
 async function chooseFolder(id){if(!window.pywebview?.api?.choose_folder){notify('请在输入框填写文件夹的完整路径');return}const path=await window.pywebview.api.choose_folder();if(path){$(id).value=path;directoryDirty=true}}
 $('chooseMedia').onclick=()=>action(()=>chooseFolder('mediaDirectory'));$('chooseSignal').onclick=()=>action(()=>chooseFolder('signalDirectory'));
@@ -31,8 +35,8 @@ $('scanExcel').onclick=()=>action(()=>scanExcel([...$('excelSheets').querySelect
 $('addExcelLinks').onclick=()=>action(async()=>{if(!excelResult||excelOwner!==state.account.username)return;const result=await api('parse',{text:$('links').value+'\n'+excelResult.links.join('\n')});$('links').value=result.links.join('\n');$('links').dispatchEvent(new Event('input'));$('excelDialog').close();notify(`已加入链接，共 ${result.count} 个；点击开始搬货后提交`)});
 $('closeExcel').onclick=()=>{excelSerial++;$('excelDialog').close()};
 let featureAccount=null;
-async function featureRefresh(){if(!state?.account.authorized)return;if(featureAccount!==state.account.username){featureAccount=state.account.username;directoryDirty=false;excelSerial++;excelResult=null;$('excelDialog').close();await loadBrands()}if(tab==='settings')await loadDirectories()}
+async function featureRefresh(){if(!state?.account.authorized)return;if(featureAccount!==state.account.username){featureAccount=state.account.username;directoryDirty=false;excelSerial++;excelResult=null;$('excelDialog').close();await loadBrands();await loadManufacturers()}if(tab==='settings')await loadDirectories()}
 setInterval(()=>action(featureRefresh),3000);
 document.querySelector('[data-tab="settings"]').addEventListener('click',()=>action(loadDirectories));
-document.getElementById('editSettings').addEventListener('click',()=>action(loadBrands));
+document.getElementById('editSettings').addEventListener('click',()=>action(async()=>{await loadBrands();await loadManufacturers()}));
 '''

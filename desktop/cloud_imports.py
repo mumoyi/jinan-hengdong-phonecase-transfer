@@ -145,7 +145,9 @@ class CloudImports:
                 self.sync_previous_log(owner)
                 return
             job = dict(found)
-            job['listingBrand'] = json.loads(job['request_body']).get('listingBrand','')
+            frozen = json.loads(job['request_body'])
+            for field, default in (('listingBrand',''), ('listingManufacturer',''), ('sortModelsDescending',False), ('pricingRuleVersion','legacy')):
+                job[field] = frozen.get(field,default)
             def progress(**fields):
                 self.update(job['id'], **fields)
                 job.update(fields)

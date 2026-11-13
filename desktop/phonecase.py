@@ -41,6 +41,68 @@ def sale_price(source, multiplier="1", adjustment="0"):
     return format(result, ".2f")
 
 
+COLOR_NAMES = ('颜色分类', '颜色')
+MODEL_NAMES = ('适应机型', '适用机型', '机型', '型号')
+
+
+def model_order(names):
+    """Stable series order, descending first number, then names without numbers."""
+    series = {}
+    def key(name):
+        match = re.search(r'\d+', name)
+        if not match:
+            return (1, 0, 0)
+        prefix = re.sub(r'\s+', '', name[:match.start()]).casefold()
+        index = series.setdefault(prefix, len(series))
+        return (0, index, -int(match.group()))
+    return sorted(dict.fromkeys(names), key=key)
+
+
+def transform_rows(doc, rows):
+    dimensions = doc.get('source', {}).get('dimensions', [])
+    mapping = doc.get('target', {}).get('dimensionMap', {})
+    names = [mapping.get(d['id']) or d.get('name') or d['id'] for d in dimensions]
+    colors = [n for n in names if n in COLOR_NAMES]
+    models = [n for n in names if n in MODEL_NAMES]
+    if (doc.get('pricingRuleVersion') == 'color-max-v1' and len(names) == 2
+            and len(colors) == len(models) == 1
+            and all(len(r['specs']) == 2 and all(isinstance(r['specs'].get(n), str)
+                    and r['specs'][n].strip() for n in (colors[0], models[0])) for r in rows)):
+        maxima = {}
+        for row in rows:
+            try:
+                value = decimal(row['sourcePrice'], '源 SKU 价格')
+            except ValueError:
+                continue
+            color = row['specs'][colors[0]]
+            maxima[color] = max(maxima.get(color, value), value)
+        for row in rows:
+            value = maxima.get(row['specs'][colors[0]])
+            row['salePrice'] = sale_price(value, '1', doc.get('pricing', {}).get('adjustment', '0')) if value is not None else None
+    if not doc.get('sortModelsDescending') or len(models) != 1:
+        return
+    model = models[0]
+    if any(not isinstance(r['specs'].get(model), str) for r in rows):
+        return
+    by_id = {r['id']:r for r in rows}
+    original = doc.get('originalSource', {}).get('variants', [])
+    original_rows = [by_id[v['id']] for v in original if v.get('id') in by_id]
+    ordered = model_order(r['specs'][model] for r in original_rows + rows)
+    ranks = {name:i for i,name in enumerate(ordered)}
+    color_order = {}
+    if len(colors) == 1:
+        color_order = {name:i for i,name in enumerate(dict.fromkeys(r['specs'].get(colors[0]) for r in rows))}
+    rows.sort(key=lambda r:(color_order.get(r['specs'].get(colors[0]),0) if color_order else 0, ranks[r['specs'][model]]))
+    # Ordered arrays survive canonical JSON dictionary-key sorting.
+    doc['modelOptions'] = ordered
+    for dim, name in zip(dimensions, names):
+        if name == model:
+            values = dim.get('values', {})
+            dim['valueOrder'] = sorted(values, key=lambda key:ranks.get(values[key], len(ranks)))
+    row_order = {r['id']:i for i,r in enumerate(rows)}
+    doc['source']['variants'].sort(key=lambda v:row_order[v['id']])
+
+
 def prepare(document, material_root: Path):
     """Convert for the existing HTTP flow; missing business values stay empty."""
     doc = copy.deepcopy(document)
@@ -77,6 +139,7 @@ def prepare(document, material_root: Path):
                      "specs": specs, "sourcePrice": variant.get("sourcePrice"), "salePrice": price,
                      "sourceStock": variant.get("sourceStock", ""), "available": variant.get("available", True),
                      "imagePath": paths.get(f"sku:{variant.get('imageIndex')}"), "stock": target.get("stock")})
+    transform_rows(doc, rows)
     doc["skuRows"] = rows
     doc["resolved"] = {"attributes": attributes, "variants": rows, "images": groups,
                        "categoryId": template.get("categoryId", ""), "categoryName": template.get("categoryName", "手机壳"),
@@ -164,7 +227,8 @@ class LinkProducts:
             document.update(styleCode=style_code, materialDir=str(folder.resolve()), auxiliaryMaterials=auxiliary)
             if settings:
                 document.update(ownerId=settings["owner"], transferItemId=settings["id"])
-                document['listingBrand'] = settings.get('listingBrand','')
+                for field, default in (('listingBrand',''), ('listingManufacturer',''), ('sortModelsDescending',False), ('pricingRuleVersion','legacy')):
+                    document[field] = settings.get(field,default)
                 document["pricing"] = {"multiplier": "1", "adjustment": settings["adjustment"]}
                 document["target"]["stock"] = settings["stock"]
             document = apply_attributes(document)
@@ -186,7 +250,7 @@ class LinkProducts:
             raise self.Error(409, "商品已进入执行队列，资料已冻结")
         # The downloaded media inventory is owned by the service.
         document["materials"] = row["document"]["materials"]
-        for key in ("styleCode", "materialDir", "listingBrand", "auxiliaryMaterials"):
+        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials"):
             if key in row["document"]:
                 document[key] = row["document"][key]
             else:

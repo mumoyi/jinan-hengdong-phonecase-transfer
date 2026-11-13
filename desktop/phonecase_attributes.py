@@ -93,6 +93,9 @@ def apply_attributes(document):
     if doc.get('listingBrand'):
         values['品牌'] = doc['listingBrand']
         matches['品牌'] = {'status':'listing_setting','sourceNames':[]}
+    if doc.get('listingManufacturer'):
+        values['生产厂家'] = doc['listingManufacturer']
+        matches['生产厂家'] = {'status':'listing_setting','sourceNames':[]}
     doc["template"] = fixed_template(doc.get("template") or {})
     doc.setdefault("target", {})["attributes"] = copy.deepcopy(values)
     doc["categoryAttributes"] = values

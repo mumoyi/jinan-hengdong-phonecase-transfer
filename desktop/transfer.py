@@ -26,6 +26,7 @@ class Transfers:
               batch_id TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY(batch_id,item_id));
             CREATE TABLE IF NOT EXISTS transfer_defaults(owner TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS transfer_brands(owner TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(owner,name));
+            CREATE TABLE IF NOT EXISTS transfer_manufacturers(owner TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(owner,name));
             """)
             if 'deleted' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
                 c.execute('ALTER TABLE transfer_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
@@ -47,7 +48,7 @@ class Transfers:
     def defaults(self, owner):
         with self.scheduler._connection() as c:
             row = c.execute("SELECT body FROM transfer_defaults WHERE owner=?", (owner,)).fetchone()
-        return {"priceAdjustment": "0.00", "confirmBeforePublish": False, "stock": 1, "listingBrand": "", **(json.loads(row[0]) if row else {})}
+        return {"priceAdjustment": "0.00", "confirmBeforePublish": False, "stock": 1, "listingBrand": "", "listingManufacturer": "", "sortModelsDescending": False, **(json.loads(row[0]) if row else {})}
 
     def brands(self, name=None, remove=False):
         owner = self.owner()
@@ -62,6 +63,19 @@ class Transfers:
         with self.scheduler._connection() as c:
             return {'brands':[r[0] for r in c.execute('SELECT name FROM transfer_brands WHERE owner=? ORDER BY rowid', (owner,))]}
 
+    def manufacturers(self, name=None, remove=False):
+        owner = self.owner()
+        if name is not None:
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+                raise self.Error(400, "请输入生产厂家名称（最多200字）")
+            with self.scheduler._transaction() as c:
+                if remove:
+                    c.execute('DELETE FROM transfer_manufacturers WHERE owner=? AND name=?', (owner,name.strip()))
+                else:
+                    c.execute('INSERT OR IGNORE INTO transfer_manufacturers VALUES(?,?)', (owner,name.strip()))
+        with self.scheduler._connection() as c:
+            return {'manufacturers':[r[0] for r in c.execute('SELECT name FROM transfer_manufacturers WHERE owner=? ORDER BY rowid', (owner,))]}
+
     def clean_settings(self, payload):
         confirm, stock = payload["confirmBeforePublish"], payload["stock"]
         if type(confirm) is not bool or type(stock) is not int:
@@ -73,7 +87,14 @@ class Transfers:
         brand = payload.get('listingBrand', '')
         if not isinstance(brand,str) or len(brand.strip()) > 200:
             raise self.Error(400, '品牌名称最多200字')
-        return {"priceAdjustment": adjustment, "confirmBeforePublish": confirm, "stock": stock, "listingBrand":brand.strip()}
+        manufacturer = payload.get('listingManufacturer', '')
+        if not isinstance(manufacturer,str) or len(manufacturer.strip()) > 200:
+            raise self.Error(400, '生产厂家最多200字')
+        sort_models = payload.get('sortModelsDescending', False)
+        if type(sort_models) is not bool:
+            raise self.Error(400, '机型排序设置格式错误')
+        return {"priceAdjustment": adjustment, "confirmBeforePublish": confirm, "stock": stock,
+                "listingBrand":brand.strip(), "listingManufacturer":manufacturer.strip(), "sortModelsDescending":sort_models}
 
     def save_defaults(self, payload):
         owner = self.owner()
@@ -104,7 +125,15 @@ class Transfers:
             # Replays use their frozen settings even after the common settings change.
             base = json.loads(existing["request_body"]) if existing else defaults
             settings = self.clean_settings({**base, **overrides})
-            body = encode({"links": parsed["links"], **settings})
+            # Keep the original request shape on pre-upgrade idempotent replays.
+            if existing:
+                for field in ('listingBrand', 'listingManufacturer', 'sortModelsDescending'):
+                    if field not in base and not settings[field]:
+                        settings.pop(field)
+                rule = {'pricingRuleVersion':base['pricingRuleVersion']} if 'pricingRuleVersion' in base else {}
+            else:
+                rule = {'pricingRuleVersion':'color-max-v1'}
+            body = encode({"links": parsed["links"], **settings, **rule})
             if existing:
                 if existing["request_body"] != body:
                     raise self.Error(409, "本次提交已保存，请勿改变内容后重复提交")

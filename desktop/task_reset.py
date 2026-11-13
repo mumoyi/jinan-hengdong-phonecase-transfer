@@ -104,7 +104,7 @@ def reset_task(service, item_id, payload):
             else:
                 batch_id = 'transfer-' + uuid.uuid4().hex
                 collection_key = uuid.uuid4().hex
-                body = encode({'links':[item['url']], **defaults})
+                body = encode({'links':[item['url']], **defaults, 'pricingRuleVersion':'color-max-v1'})
                 c.execute('INSERT INTO transfer_batches VALUES(?,?,?,?,?,?,?)',
                           (batch_id,owner,'reset-'+uuid.uuid4().hex,body,defaults['priceAdjustment'],int(defaults['confirmBeforePublish']),defaults['stock']))
                 c.execute('INSERT INTO transfer_members VALUES(?,?)', (batch_id,item_id))

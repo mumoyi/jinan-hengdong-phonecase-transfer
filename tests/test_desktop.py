@@ -158,7 +158,7 @@ class DesktopTests(unittest.TestCase):
         args=(claim['runId'],claim['runToken'])
         doc=self.s.links.products(*args)['products'][0]
         self.assertEqual(doc['priceGroups'], pricing_fields(doc['skuRows'])['priceGroups'])
-        self.assertEqual(len(doc['priceGroups']), 3)
+        self.assertEqual(len(doc['priceGroups']), 2)
         self.assertNotIn('priceGroups', self.s.links.get(pid)['document'])
         server = Server(('127.0.0.1', 0), self.s)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -169,7 +169,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(preview['priceGroups'], doc['priceGroups'])
         finally:
             server.shutdown(); server.server_close(); thread.join()
-        self.assertEqual([x['salePrice'] for x in doc['skuRows']],['17.00','25.01',None])
+        self.assertEqual([x['salePrice'] for x in doc['skuRows']],['25.01','25.01',None])
         self.assertEqual(len(doc['categoryAttributes']),14)
         self.assertEqual(doc['categoryAttributes']['材质'],['硅胶','塑料'])
         self.assertEqual(doc['categoryAttributes']['品牌'],'测试品牌')
@@ -201,7 +201,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.s.transfer.defaults('1')['priceAdjustment'],'8.00')
 
     def test_common_settings_persist_and_only_affect_new_batches(self):
-        saved={'priceAdjustment':'-3.00','confirmBeforePublish':True,'stock':888,'listingBrand':''}
+        saved={'priceAdjustment':'-3.00','confirmBeforePublish':True,'stock':888,'listingBrand':'','listingManufacturer':'','sortModelsDescending':False}
         self.assertEqual(self.s.transfer.save_defaults(saved),saved)
         self.assertEqual(self.count('transfer_items'),0)
         self.s=Scheduler(self.root);self.s.cloud_imports.kick=lambda:None;self.mock_transport()
@@ -210,7 +210,7 @@ class DesktopTests(unittest.TestCase):
         first=self.s.transfer.submit(payload)
         item=self.collect();self.assertEqual(item['productState'],'draft')
         doc=self.s.links.get(item['product_id'])['document']
-        self.assertEqual(doc['skuRows'][0]['salePrice'],'17.00')
+        self.assertEqual(doc['skuRows'][0]['salePrice'],'25.01')
         self.assertEqual(doc['skuRows'][0]['stock'],888)
         self.s.transfer.save_defaults({'priceAdjustment':'2.00','confirmBeforePublish':False,'stock':99})
         replay=self.s.transfer.submit(payload)
@@ -295,7 +295,7 @@ class DesktopTests(unittest.TestCase):
         self.submit(adjustment='-30'); item=self.collect()
         self.assertEqual(item['productState'],'queued')
         doc=self.s.links.get(item['product_id'])['document']
-        self.assertEqual(doc['skuRows'][0]['salePrice'],'-10.00')
+        self.assertEqual(doc['skuRows'][0]['salePrice'],'-2.00')
         self.assertEqual(doc['materials'],[])
 
     def test_download_failure_is_retryable_and_other_item_continues(self):
@@ -344,7 +344,7 @@ class DesktopTests(unittest.TestCase):
             settings={'priceAdjustment':'-2.555','stock':888,'confirmBeforePublish':True}
             with urlopen(Request(base+'/api/v1/transfer/settings',data=json.dumps(settings).encode(),headers={'Content-Type':'application/json'})) as r:
                 saved=json.load(r)
-            self.assertEqual(saved,{**settings,'priceAdjustment':'-2.56','listingBrand':''})
+            self.assertEqual(saved,{**settings,'priceAdjustment':'-2.56','listingBrand':'','listingManufacturer':'','sortModelsDescending':False})
             with urlopen(base+'/api/v1/transfer/state') as r:
                 state=json.load(r)
             self.assertEqual(state['defaults'],saved)

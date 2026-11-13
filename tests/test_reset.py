@@ -58,7 +58,7 @@ class ResetTests(unittest.TestCase):
         self.s.transfer.save_defaults({'priceAdjustment':'99','stock':9,'confirmBeforePublish':False})
         updated=self.collect();new=self.s.links.get(updated['product_id'])
         self.assertNotEqual(new['id'],old['id']);self.assertEqual(updated['productState'],'draft')
-        self.assertEqual(new['document']['skuRows'][0]['salePrice'],'25.00')
+        self.assertEqual(new['document']['skuRows'][0]['salePrice'],'33.01')
         self.assertEqual(new['document']['skuRows'][0]['stock'],77)
         self.assertNotEqual(self.creates[-1]['idempotency_key'],item['id'])
         self.assertEqual(len(list((self.root/'link-cache').iterdir())),2)
