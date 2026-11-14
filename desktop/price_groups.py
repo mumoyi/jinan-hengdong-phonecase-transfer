@@ -41,4 +41,5 @@ def pricing_fields(rows):
 
 
 def with_price_groups(document):
-    return {**document, **pricing_fields(document.get("skuRows", []))}
+    from manual_prices import style_summary
+    return {**document, **pricing_fields(document.get("skuRows", [])), "priceSummary":style_summary(document)}

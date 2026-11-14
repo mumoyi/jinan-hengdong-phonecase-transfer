@@ -77,7 +77,13 @@ def handle_post(handler,path):
     body = handler._body_json(max_bytes=29_000_000 if path=='/api/v1/transfer/excel' else 4_000_000)
     scheduler = handler.scheduler
     service = scheduler.transfer
-    if path == '/api/v1/transfer/excel':
+    if path == '/api/v1/transfer/prices/preview':
+        from manual_prices import preview
+        result = preview(service,body)
+    elif path == '/api/v1/transfer/prices/save':
+        from manual_prices import save_prices
+        result = save_prices(service,body)
+    elif path == '/api/v1/transfer/excel':
         result = scheduler.excel.submit(service.owner(),body)
     elif path == '/api/v1/transfer/brands':
         result = service.brands(body.get('name'),body.get('remove') is True)

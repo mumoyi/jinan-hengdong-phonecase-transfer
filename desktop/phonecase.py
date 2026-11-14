@@ -140,6 +140,9 @@ def prepare(document, material_root: Path):
                      "sourceStock": variant.get("sourceStock", ""), "available": variant.get("available", True),
                      "imagePath": paths.get(f"sku:{variant.get('imageIndex')}"), "stock": target.get("stock")})
     transform_rows(doc, rows)
+    for row in rows:
+        if row['id'] in doc.get('manualPrices', {}):
+            row['salePrice'] = doc['manualPrices'][row['id']]
     doc["skuRows"] = rows
     doc["resolved"] = {"attributes": attributes, "variants": rows, "images": groups,
                        "categoryId": template.get("categoryId", ""), "categoryName": template.get("categoryName", "手机壳"),
@@ -250,7 +253,7 @@ class LinkProducts:
             raise self.Error(409, "商品已进入执行队列，资料已冻结")
         # The downloaded media inventory is owned by the service.
         document["materials"] = row["document"]["materials"]
-        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials"):
+        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials", "manualPrices"):
             if key in row["document"]:
                 document[key] = row["document"][key]
             else:

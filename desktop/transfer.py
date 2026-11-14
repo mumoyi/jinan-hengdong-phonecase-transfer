@@ -35,6 +35,8 @@ class Transfers:
                 c.execute("ALTER TABLE transfer_items ADD COLUMN progress_text TEXT NOT NULL DEFAULT ''")
                 c.commit()
             init_reset_schema(c)
+            from manual_prices import init_schema
+            init_schema(c)
             if 'collection_log' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
                 c.execute("ALTER TABLE transfer_items ADD COLUMN collection_log TEXT")
                 c.commit()
@@ -354,7 +356,8 @@ class Transfers:
             latest = c.execute("SELECT last_heartbeat_at FROM runs WHERE claimed_at IS NOT NULL ORDER BY created_at DESC LIMIT 1").fetchone()
         for item in items:
             product = None
-            item.update(canDelete=True, canTrigger=False, canCancel=False, cancelRunId='')
+            item.update(canDelete=True, canTrigger=False, canCancel=False, cancelRunId='',
+                        canSetPrice=False, priceEditReason='商品资料尚未准备完成', missingPriceCount=0)
             if item["product_id"]:
                 product = self.product(item["product_id"],owner)
                 doc = product["document"]
@@ -363,6 +366,10 @@ class Transfers:
                             productMessage=product["message"], thumbnail=next((m["id"] for m in doc["materials"] if m["kind"]=="main"),None))
                 item.update(mediaState=media['state'],mediaMessage=media['message'],listingBrand=doc.get('listingBrand',''))
                 if media['state']!='available':item['thumbnail']=None
+                from manual_prices import edit_reason
+                reason = edit_reason(product,item,bool(active and active['batch_id']==product['batch_id']),media['state']=='restoring')
+                item.update(canSetPrice=not reason,priceEditReason=reason,
+                            missingPriceCount=sum(r.get('salePrice') is None for r in doc.get('skuRows',[])))
                 busy = product['state'] in ('claimed','publishing','pending_verification') or (active and active['batch_id']==product['batch_id'] and active['claimed_at'])
                 item['canDelete'] = item['status']=='duplicate' or not busy
                 item['canTrigger'] = item['status']!='duplicate' and product['state'] in ('queued','cancelled') and not busy
