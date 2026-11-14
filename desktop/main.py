@@ -98,6 +98,8 @@ class Scheduler:
         self.media = MediaStore(self, APIError)
         from excel_jobs import ExcelJobs
         self.excel = ExcelJobs(APIError)
+        from auto_shutdown import AutoShutdown
+        self.auto_shutdown = AutoShutdown(self)
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, timeout=30)
@@ -119,11 +121,16 @@ class Scheduler:
         with self._lock:
             if self.stop_event.is_set():
                 raise APIError(503, "服务正在关闭")
+            if getattr(self, "auto_shutdown", None) and self.auto_shutdown.requested:
+                raise APIError(503, "电脑正在关机，暂不接受新任务")
             connection = self._connect()
             connection.execute("BEGIN IMMEDIATE")
             try:
                 yield connection
                 connection.commit()
+                if getattr(self, "auto_shutdown", None):
+                    self.auto_shutdown.observe(connection)
+                    connection.commit()
             except Exception:
                 connection.rollback()
                 raise
@@ -300,6 +307,8 @@ class Scheduler:
     def advance_queue(self, at: datetime | None = None) -> None:
         at = at or now_local()
         owner = self.cloud_imports.account_id()
+        if getattr(self, "auto_shutdown", None) and self.auto_shutdown.requested:
+            return
         if not owner:
             return
         with self._lock:
@@ -478,6 +487,9 @@ class Scheduler:
 
     def tick(self, at: datetime | None = None) -> None:
         at = at or now_local()
+        self.auto_shutdown.tick()
+        if self.auto_shutdown.requested:
+            return
         self.media.kick()
         self.cloud_imports.kick()
         self._check_timeout(at)
@@ -683,6 +695,9 @@ class Scheduler:
     def stop_dispatch(self) -> None:
         with self._signal_lock:
             self.stop_event.set()
+        if getattr(self, "auto_shutdown", None):
+            with self._lock:
+                self.auto_shutdown.cancel("软件已退出，已取消自动关机")
 
     def _rename_signal(self, source: Path, target: Path) -> None:
         with self._signal_lock:

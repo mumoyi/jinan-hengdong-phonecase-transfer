@@ -77,7 +77,9 @@ def handle_post(handler,path):
     body = handler._body_json(max_bytes=29_000_000 if path=='/api/v1/transfer/excel' else 4_000_000)
     scheduler = handler.scheduler
     service = scheduler.transfer
-    if path == '/api/v1/transfer/prices/preview':
+    if path == '/api/v1/transfer/auto-shutdown':
+        result = scheduler.auto_shutdown.set(body.get('enabled'))
+    elif path == '/api/v1/transfer/prices/preview':
         from manual_prices import preview
         result = preview(service,body)
     elif path == '/api/v1/transfer/prices/save':

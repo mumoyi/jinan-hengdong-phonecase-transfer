@@ -394,7 +394,7 @@ class Transfers:
             if item.get('mediaState')=='restoring':
                 item.update(progressText='恢复图片',resetModes=[],canDelete=False,canTrigger=False)
             item['resetRunId'] = active['id'] if product and active and active['batch_id']==product['batch_id'] else None
-        return {"account":cloud.public_config(),"defaults":self.defaults(owner),"items":items,
+        return {"autoShutdown":self.scheduler.auto_shutdown.public(),"account":cloud.public_config(),"defaults":self.defaults(owner),"items":items,
                 "assistant": {"status":active["status"] if active else ("seen" if latest else "unverified"),
                               "runId":active["id"] if active else None,
                               "triggerDirectory":self.scheduler.settings()['triggerDirectories']['p4']}}

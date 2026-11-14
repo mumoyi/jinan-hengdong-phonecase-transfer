@@ -172,8 +172,9 @@ def configure_logging(data_dir: Path):
 
 
 class DesktopService:
-    def __init__(self, data_dir: Path, port: int = 8788):
+    def __init__(self, data_dir: Path, port: int = 8788, shutdown_executor=None):
         self.data_dir = data_dir.resolve()
+        self.shutdown_executor = shutdown_executor
         self.port = port
         self.url = f"http://127.0.0.1:{port}"
         self.ready = False
@@ -223,6 +224,8 @@ class DesktopService:
                     return False
                 raise RuntimeError(f"端口 {self.port} 已被其他程序或旧版服务占用。请先关闭它，再重新启动；程序没有切换端口。") from error
             self.scheduler = Scheduler(self.data_dir)
+            if self.shutdown_executor is not None:
+                self.scheduler.auto_shutdown.execute = self.shutdown_executor
             self.server.scheduler = self.scheduler
             self.scheduler.recover()
             info = {"serviceId": SERVICE_ID, "version": VERSION, "instanceId": self.server.instance_id,
@@ -338,6 +341,8 @@ def run_tray(service: DesktopService) -> None:
         pystray.MenuItem("退出搬货", lambda: threading.Thread(target=exit_app, daemon=True).start()),
     ))
 
+    service.scheduler.auto_shutdown.notify = lambda message: icon.notify(message, TITLE)
+
     def closing():
         if service.stopping.is_set():
             return True
@@ -364,6 +369,7 @@ def main() -> int:
     # Retained for isolated diagnostics; normal users always use defaults.
     parser.add_argument("--data-dir", type=Path, default=default_data_dir())
     parser.add_argument("--port", type=int, default=8788)
+    parser.add_argument("--test-shutdown", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     data_dir = args.data_dir.expanduser().resolve()
     service = None
@@ -374,7 +380,15 @@ def main() -> int:
         if args.stop:
             return stop_service(data_dir)
         require_webview_runtime()
-        service = DesktopService(data_dir, args.port)
+        shutdown_executor = None
+        if args.test_shutdown:
+            if '--data-dir' not in sys.argv or data_dir == default_data_dir().resolve() or args.port == 8788:
+                raise RuntimeError('关机验收须使用独立数据目录和测试端口')
+            def shutdown_executor():
+                from auto_shutdown import shutdown_command
+                with (data_dir/'shutdown-test.jsonl').open('a',encoding='utf-8') as output:
+                    output.write(json.dumps({'command':shutdown_command(),'executed':False})+'\n')
+        service = DesktopService(data_dir, args.port, shutdown_executor=shutdown_executor)
         if not service.start():
             return 0
         logger = configure_logging(data_dir)
