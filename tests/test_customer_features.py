@@ -224,7 +224,7 @@ class ExcelImportTests(unittest.TestCase):
         s['C1']='https://v.douyin.com/a/?x=1&b=2#f'
         s['A2']='点击查看';s['A2'].hyperlink='https://v.douyin.com/d/'
         s['B2']='=HYPERLINK("https://v.douyin.com/e/","链接")'
-        s['C2']='https://tmall.com/unsupported';s.merge_cells('A3:B3');s['A3']='https://v.douyin.com/f/'
+        s['C2']='https://unsupported.example/x';s.merge_cells('A3:B3');s['A3']='https://v.douyin.com/f/'
         hidden=w.create_sheet('隐藏');hidden.sheet_state='hidden';hidden['A1']='https://v.douyin.com/hidden/'
         s.row_dimensions[2].hidden=True;s.column_dimensions['C'].hidden=True
         output=io.BytesIO();w.save(output);return output.getvalue()

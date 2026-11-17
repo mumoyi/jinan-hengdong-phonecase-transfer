@@ -5,6 +5,12 @@ from urllib.parse import urlsplit, urlunsplit
 
 URL = re.compile(r"https?://[^\s<>\"'，；、|]+", re.I)
 HOSTS = ("douyin.com", "iesdouyin.com")
+TMALL_HOSTS = ("tmall.com", "tmall.hk", "taobao.com", "tb.cn")
+
+
+def platform_of(url):
+    host = (urlsplit(url).hostname or '').lower()
+    return 'tmall' if any(host == h or host.endswith('.' + h) for h in TMALL_HOSTS) else 'douyin'
 
 
 def parse_links(text):
@@ -23,7 +29,7 @@ def parse_links(text):
         except ValueError:
             unsupported.append(raw)
             continue
-        if parsed.username or parsed.password or not any(host == h or host.endswith("." + h) for h in HOSTS):
+        if parsed.username or parsed.password or not any(host == h or host.endswith("." + h) for h in HOSTS + TMALL_HOSTS):
             unsupported.append(raw)
             continue
         url = urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, parsed.query, parsed.fragment))

@@ -146,7 +146,7 @@ class CloudImports:
                 return
             job = dict(found)
             frozen = json.loads(job['request_body'])
-            for field, default in (('listingBrand',''), ('listingManufacturer',''), ('sortModelsDescending',False), ('pricingRuleVersion','legacy')):
+            for field, default in (('listingBrand',''), ('listingManufacturer',''), ('sortModelsDescending',False), ('pricingRuleVersion','legacy'), ('tmallDefaultPrice',None), ('tmallExcludedKeywords',[])):
                 job[field] = frozen.get(field,default)
             def progress(**fields):
                 self.update(job['id'], **fields)
@@ -174,10 +174,12 @@ class CloudImports:
                         return
                     progress(status="downloading", progress_text="读取商品资料", message="")
                     result = self.request(f"/open/v1/tasks/{job['cloud_task']}/result")
-                    source = convert_result(result)
+                    from link_input import platform_of
+                    result.setdefault('platform', platform_of(job['url']))
+                    source = convert_result(result, job['tmallExcludedKeywords'])
                     materials = self.download_images(job["id"], result, job.get("collection_key") or job["id"])
                     progress(status="preparing", progress_text="整理商品资料")
-                    source_key = owner + ":douyin:" + str(source.get("sourceProductId") or f"task-{job['cloud_task']}")
+                    source_key = owner + ':' + source['sourcePlatform'] + ':' + str(source.get("sourceProductId") or f"task-{job['cloud_task']}")
                     product = self.scheduler.links.create(source_key, source, materials, settings=job)
                     job["product_id"] = product["id"]
                     progress(product_id=product["id"], status="preparing")

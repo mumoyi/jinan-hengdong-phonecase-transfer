@@ -4,7 +4,7 @@ import uuid
 from pathlib import Path
 from decimal import ROUND_HALF_UP
 from phonecase import decimal, encode
-from link_input import parse_links
+from link_input import parse_links, platform_of
 from task_reset import init_reset_schema, reset_task, reset_options
 
 
@@ -27,6 +27,8 @@ class Transfers:
             CREATE TABLE IF NOT EXISTS transfer_defaults(owner TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS transfer_brands(owner TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(owner,name));
             CREATE TABLE IF NOT EXISTS transfer_manufacturers(owner TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(owner,name));
+            CREATE TABLE IF NOT EXISTS spec_requests(owner TEXT NOT NULL, request_id TEXT NOT NULL, body TEXT NOT NULL,
+              response TEXT NOT NULL, PRIMARY KEY(owner,request_id));
             """)
             if 'deleted' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
                 c.execute('ALTER TABLE transfer_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
@@ -50,7 +52,8 @@ class Transfers:
     def defaults(self, owner):
         with self.scheduler._connection() as c:
             row = c.execute("SELECT body FROM transfer_defaults WHERE owner=?", (owner,)).fetchone()
-        return {"priceAdjustment": "0.00", "confirmBeforePublish": False, "stock": 1, "listingBrand": "", "listingManufacturer": "", "sortModelsDescending": False, **(json.loads(row[0]) if row else {})}
+        return {"priceAdjustment": "0.00", "confirmBeforePublish": False, "stock": 1, "listingBrand": "", "listingManufacturer": "", "sortModelsDescending": False,
+                "tmallDefaultPrice": None, "tmallExcludedKeywords": [], **(json.loads(row[0]) if row else {})}
 
     def brands(self, name=None, remove=False):
         owner = self.owner()
@@ -95,8 +98,21 @@ class Transfers:
         sort_models = payload.get('sortModelsDescending', False)
         if type(sort_models) is not bool:
             raise self.Error(400, '机型排序设置格式错误')
+        tmall_price = payload.get('tmallDefaultPrice')
+        if tmall_price not in (None, ''):
+            try:
+                tmall_price = format(decimal(tmall_price, '淘宝／天猫默认售价').quantize(decimal('0.01', '精度'), rounding=ROUND_HALF_UP), '.2f')
+            except ValueError as exc:
+                raise self.Error(400, str(exc)) from exc
+        else:
+            tmall_price = None
+        keywords = payload.get('tmallExcludedKeywords', [])
+        if not isinstance(keywords, list) or len(keywords) > 200 or any(not isinstance(k, str) or not k.strip() or len(k)>200 for k in keywords):
+            raise self.Error(400, '排除关键词每项最多200字，最多200项')
+        keywords = list(dict.fromkeys(k.strip() for k in keywords))
         return {"priceAdjustment": adjustment, "confirmBeforePublish": confirm, "stock": stock,
-                "listingBrand":brand.strip(), "listingManufacturer":manufacturer.strip(), "sortModelsDescending":sort_models}
+                "listingBrand":brand.strip(), "listingManufacturer":manufacturer.strip(), "sortModelsDescending":sort_models,
+                "tmallDefaultPrice":tmall_price, "tmallExcludedKeywords":keywords}
 
     def save_defaults(self, payload):
         owner = self.owner()
@@ -115,7 +131,7 @@ class Transfers:
             raw = "\n".join(raw)
         parsed = parse_links(raw)
         if not parsed["links"]:
-            raise self.Error(400, "没有识别到抖音商品链接", parsed)
+            raise self.Error(400, "没有识别到抖音、淘宝或天猫商品链接", parsed)
         key = payload.get("requestId")
         if not isinstance(key, str) or not 1 <= len(key) <= 128:
             raise self.Error(400, "请刷新页面后重新提交")
@@ -129,7 +145,7 @@ class Transfers:
             settings = self.clean_settings({**base, **overrides})
             # Keep the original request shape on pre-upgrade idempotent replays.
             if existing:
-                for field in ('listingBrand', 'listingManufacturer', 'sortModelsDescending'):
+                for field in ('listingBrand', 'listingManufacturer', 'sortModelsDescending', 'tmallDefaultPrice', 'tmallExcludedKeywords'):
                     if field not in base and not settings[field]:
                         settings.pop(field)
                 rule = {'pricingRuleVersion':base['pricingRuleVersion']} if 'pricingRuleVersion' in base else {}
@@ -351,16 +367,19 @@ class Transfers:
         cloud = self.scheduler.cloud_imports
         owner = cloud.account_id()
         with self.scheduler._connection() as c:
-            items = [dict(r) for r in c.execute("SELECT i.*,b.adjustment,b.confirm_first,b.stock FROM transfer_items i JOIN transfer_batches b ON b.id=i.transfer_batch WHERE i.owner=? AND i.deleted=0 ORDER BY i.rowid DESC",(owner,))]
+            items = [dict(r) for r in c.execute("SELECT i.*,b.adjustment,b.confirm_first,b.stock,b.request_body FROM transfer_items i JOIN transfer_batches b ON b.id=i.transfer_batch WHERE i.owner=? AND i.deleted=0 ORDER BY i.rowid DESC",(owner,))]
             active = c.execute("SELECT r.* FROM runs r JOIN service_state s ON s.active_run_id=r.id WHERE s.id=1").fetchone()
             latest = c.execute("SELECT last_heartbeat_at FROM runs WHERE claimed_at IS NOT NULL ORDER BY created_at DESC LIMIT 1").fetchone()
         for item in items:
+            frozen = json.loads(item.pop('request_body'))
+            item.update(sourcePlatform=platform_of(item['url']),tmallDefaultPrice=frozen.get('tmallDefaultPrice'))
             product = None
             item.update(canDelete=True, canTrigger=False, canCancel=False, cancelRunId='',
                         canSetPrice=False, priceEditReason='商品资料尚未准备完成', missingPriceCount=0)
             if item["product_id"]:
                 product = self.product(item["product_id"],owner)
                 doc = product["document"]
+                item.update(sourcePlatform=doc['source'].get('sourcePlatform','douyin'),tmallDefaultPrice=doc.get('tmallDefaultPrice'))
                 media = self.scheduler.media.state(product['id'])
                 item.update(title=doc.get("title"), productState=product["state"], listingId=product["listing_id"],
                             productMessage=product["message"], thumbnail=next((m["id"] for m in doc["materials"] if m["kind"]=="main"),None))

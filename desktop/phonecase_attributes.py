@@ -19,7 +19,8 @@ ATTRIBUTE_NAMES = tuple(name for name, _, _ in _FIELDS)
 # "适用机型 -> 型号" / "材质 -> 质地" cross-field copying.
 NAME_ALIASES = {
     "douyin": {},
-    "tmall": {"品牌名称": "品牌", "商品材质": "材质", "原产地": "产地", "制造商": "生产厂家", "商品名称": "产品名称"},
+    "tmall": {"品牌名称": "品牌", "商品材质": "材质", "原产地": "产地", "制造商": "生产厂家", "商品名称": "产品名称",
+              "工艺技术": "工艺", "保护套质地": "材质", "生产企业": "生产厂家"},
 }
 # Extend by platform and target field only after checking the target options.
 VALUE_ALIASES = {"douyin": {}, "tmall": {"产地": {"中国内地": "中国大陆"}}}

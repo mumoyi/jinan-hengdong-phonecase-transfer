@@ -32,6 +32,9 @@ def handle_get(handler, parsed):
         handler._json(200,handler.scheduler.excel.get(service.owner(),match[1]))
     elif path == "/api/v1/transfer/errors":
         handler._json(200,{"events":handler.scheduler.flow_errors()})
+    elif match := re.fullmatch(r'/api/v1/transfer/products/([a-z0-9-]+)/specs',path):
+        from spec_selection import preview
+        handler._json(200,preview(service,match[1]))
     elif path == "/api/v1/transfer/logs":
         # Only business events; never export account DB, run tokens or raw credentials.
         state = service.state()
@@ -85,6 +88,9 @@ def handle_post(handler,path):
     elif path == '/api/v1/transfer/prices/save':
         from manual_prices import save_prices
         result = save_prices(service,body)
+    elif match := re.fullmatch(r'/api/v1/transfer/products/([a-z0-9-]+)/specs',path):
+        from spec_selection import save
+        result = save(service,match[1],body)
     elif path == '/api/v1/transfer/excel':
         result = scheduler.excel.submit(service.owner(),body)
     elif path == '/api/v1/transfer/brands':

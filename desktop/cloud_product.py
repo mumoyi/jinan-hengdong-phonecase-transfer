@@ -15,7 +15,7 @@ def filename_text(value):
     return text[:60] or '未命名'
 
 
-def convert_result(result):
+def convert_result(result, excluded_keywords=()):
     """Keep the old versioned contract; adapt current prices.dims/rows otherwise.
 
     Empty prices, attributes and image associations are legitimate output values.
@@ -23,6 +23,8 @@ def convert_result(result):
     """
     if isinstance(result.get('product'), dict):
         return copy.deepcopy(result['product'])
+    if result.get('platform') in ('tmall', 'taobao'):
+        return convert_tmall(result, excluded_keywords)
     attrs = copy.deepcopy(result.get('params') or [])
     product_id = next((str(p.get('value') or '').strip() for p in attrs
                        if p.get('name') == '商品ID' and p.get('value')), '')
@@ -64,3 +66,60 @@ def convert_result(result):
             'sourceUrl': result.get('source_url', ''), 'cloudTaskId': result.get('task_id'),
             'title': result.get('title') or '', 'attributes': attrs, 'dimensions': dimensions,
             'variants': variants, 'issues': [], 'rawResult': copy.deepcopy(result)}
+
+
+def convert_tmall(result, excluded_keywords):
+    structured = result.get('structured_specs')
+    if not isinstance(structured, dict) or structured.get('version') != 1:
+        raise ValueError('该淘宝／天猫记录缺少完整规格，请更新采集端后重新采集')
+    props = structured.get('properties') or []
+    dimensions = [{'id': stable_id('dim-', [name, 0]), 'name': name, 'values': {}}
+                  for name in ('颜色分类', '适应机型')]
+    def options(name):
+        found = {}
+        for prop in props:
+            if prop.get('name') != name:
+                continue
+            for value in prop.get('values') or []:
+                if isinstance(value, str) and value.strip():
+                    found.setdefault(value, set()).update(prop.get('valueIds', {}).get(value, []))
+        return found
+    colors, models = options('颜色分类'), options('适用手机型号')
+    source_id = next((str(p['value']) for p in result.get('params', []) if p.get('name') == '商品ID'), '')
+    source_id = source_id or 'task-' + str(result.get('task_id', ''))
+    images = {img['index'] for img in result.get('skus', []) if img.get('image_url')}
+    candidates = [i for i in structured.get('skuImages', []) if i.get('index') in images]
+    attrs = copy.deepcopy(result.get('params') or [])
+    # Prefer lossless lists for multi-valued common attributes as well.
+    for name in ('材质', '商品材质', '保护套质地', '功能'):
+        values = list(options(name))
+        if values:
+            attrs = [a for a in attrs if a.get('name') != name] + [{'name': name, 'value': values}]
+    variants, excluded = [], []
+    for color, ids in colors.items():
+        if any(word.casefold() in color.casefold() for word in excluded_keywords):
+            excluded.append({'name': color, 'reason': '命中排除关键词'})
+            continue
+        matches = [i for i in candidates if ids.intersection(i.get('propertyIds') or [])]
+        if not matches:
+            matches = [i for i in candidates if i.get('name') == color]
+        if len(matches) != 1:
+            excluded.append({'name': color, 'reason': '没有对应 SKU 图片' if not matches else '图片对应不明确'})
+            continue
+        for model in models:
+            specs = {}
+            for dim, value in zip(dimensions, (color, model)):
+                vid = stable_id('value-', value)
+                dim['values'][vid] = value
+                specs[dim['id']] = vid
+            variants.append({'id': stable_id('sku-', ['tmall', source_id, specs]), 'sourceSkuId': '',
+                             'specs': specs, 'sourcePrice': None, 'priceBasis': 'unknown',
+                             'sourceStock': '', 'available': True, 'imageIndex': matches[0]['index']})
+    if not variants:
+        raise ValueError('未获得可上架的有图款式和机型，请检查排除关键词及采集资料后重新采集')
+    for dim in dimensions:
+        dim['valueOrder'] = list(dim['values'])
+    return {'schemaVersion': 1, 'sourcePlatform': 'tmall', 'sourceProductId': source_id,
+            'sourceUrl': result.get('source_url', ''), 'cloudTaskId': result.get('task_id'),
+            'title': result.get('title') or '', 'attributes': attrs, 'dimensions': dimensions,
+            'variants': variants, 'excludedStyles': excluded, 'issues': [], 'rawResult': copy.deepcopy(result)}

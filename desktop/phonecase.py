@@ -106,6 +106,14 @@ def transform_rows(doc, rows):
 def prepare(document, material_root: Path):
     """Convert for the existing HTTP flow; missing business values stay empty."""
     doc = copy.deepcopy(document)
+    if 'selectedSpecValues' in doc:
+        doc['source'] = copy.deepcopy(doc['originalSource'])
+        chosen = doc['selectedSpecValues']
+        doc['source']['variants'] = [v for v in doc['source']['variants']
+                                    if all(value in chosen.get(key, []) for key, value in v['specs'].items())]
+        for dim in doc['source']['dimensions']:
+            dim['values'] = {k:v for k,v in dim['values'].items() if k in chosen.get(dim['id'], [])}
+            dim['valueOrder'] = [k for k in dim.get('valueOrder', dim['values']) if k in dim['values']]
     source, target = doc.get("source", {}), doc.get("target", {})
     template = doc.get("template") or {}
     values = target.get("attributes", {})
@@ -140,10 +148,16 @@ def prepare(document, material_root: Path):
                      "sourceStock": variant.get("sourceStock", ""), "available": variant.get("available", True),
                      "imagePath": paths.get(f"sku:{variant.get('imageIndex')}"), "stock": target.get("stock")})
     transform_rows(doc, rows)
+    if doc.get('pricingRuleVersion') == 'tmall-default-v1':
+        for row in rows:
+            row['salePrice'] = doc.get('tmallDefaultPrice')
     for row in rows:
         if row['id'] in doc.get('manualPrices', {}):
             row['salePrice'] = doc['manualPrices'][row['id']]
     doc["skuRows"] = rows
+    if source.get('sourcePlatform') == 'tmall':
+        used_images = {r['imagePath'] for r in rows if r.get('imagePath')}
+        groups['sku'] = [path for path in groups['sku'] if path in used_images]
     doc["resolved"] = {"attributes": attributes, "variants": rows, "images": groups,
                        "categoryId": template.get("categoryId", ""), "categoryName": template.get("categoryName", "手机壳"),
                        "templateVersion": digest(template)}
@@ -199,7 +213,7 @@ class LinkProducts:
             pid = "product-" + uuid.uuid4().hex[:16]
             root = self.root(batch_id)
             identity = str(source.get("sourceProductId") or pid)
-            style_code = "dy-" + (identity if re.fullmatch(r"[0-9]{1,40}", identity) else stable_id("", [source_key]))
+            style_code = ('tb-' if source.get('sourcePlatform') == 'tmall' else 'dy-') + (identity if re.fullmatch(r"[0-9]{1,40}", identity) else stable_id("", [source_key]))
             folder = root / "手机壳" / style_code
             folder.mkdir(parents=True)
             for name in ("页面展示主图", "1比1主图", "详情图", "SKU图", "白底图", "材质卖点图"):
@@ -230,10 +244,13 @@ class LinkProducts:
             document.update(styleCode=style_code, materialDir=str(folder.resolve()), auxiliaryMaterials=auxiliary)
             if settings:
                 document.update(ownerId=settings["owner"], transferItemId=settings["id"])
-                for field, default in (('listingBrand',''), ('listingManufacturer',''), ('sortModelsDescending',False), ('pricingRuleVersion','legacy')):
+                for field, default in (('listingBrand',''), ('listingManufacturer',''), ('sortModelsDescending',False), ('pricingRuleVersion','legacy'), ('tmallDefaultPrice',None), ('tmallExcludedKeywords',[])):
                     document[field] = settings.get(field,default)
                 document["pricing"] = {"multiplier": "1", "adjustment": settings["adjustment"]}
                 document["target"]["stock"] = settings["stock"]
+                if source.get('sourcePlatform') == 'tmall':
+                    document['pricingRuleVersion'] = 'tmall-default-v1'
+                    document['pricing']['adjustment'] = '0.00'
             document = apply_attributes(document)
             document, _ = prepare(document, root)
             with self.scheduler._transaction() as c:
@@ -253,7 +270,7 @@ class LinkProducts:
             raise self.Error(409, "商品已进入执行队列，资料已冻结")
         # The downloaded media inventory is owned by the service.
         document["materials"] = row["document"]["materials"]
-        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials", "manualPrices"):
+        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials", "manualPrices", "tmallDefaultPrice", "tmallExcludedKeywords", "selectedSpecValues"):
             if key in row["document"]:
                 document[key] = row["document"][key]
             else:
