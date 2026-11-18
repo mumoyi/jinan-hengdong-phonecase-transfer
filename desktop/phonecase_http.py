@@ -82,6 +82,12 @@ def handle_post(handler,path):
     service = scheduler.transfer
     if path == '/api/v1/transfer/auto-shutdown':
         result = scheduler.auto_shutdown.set(body.get('enabled'))
+    elif path == '/api/v1/transfer/listing-settings/preview':
+        from listing_settings import preview
+        result = preview(service,body)
+    elif path == '/api/v1/transfer/listing-settings/save':
+        from listing_settings import execute
+        result = execute(service,body)
     elif path == '/api/v1/transfer/prices/preview':
         from manual_prices import preview
         result = preview(service,body)
@@ -130,7 +136,8 @@ def handle_post(handler,path):
         scheduler.cloud_imports.kick()
     elif path == "/api/v1/transfer/publish":
         with scheduler.cloud_imports.lock:
-            result = service.publish(body.get("productIds",[]))
+            from listing_settings import manual_publish
+            result = manual_publish(service,body.get("productIds",[]),body)
     elif path == "/api/v1/transfer/items/delete":
         with scheduler.cloud_imports.lock:
             scheduler.media.guard()
@@ -138,19 +145,31 @@ def handle_post(handler,path):
     elif path == "/api/v1/transfer/items/start":
         with scheduler.cloud_imports.lock:
             scheduler.media.guard()
-            result = service.start_items(body.get("itemIds",[]))
+            from listing_settings import manual_items
+            result = manual_items(service,body.get("itemIds",[]),body)
     elif match := re.fullmatch(r"/api/v1/transfer/items/([a-f0-9]+)/trigger",path):
         with scheduler.cloud_imports.lock:
-            result = service.trigger(match[1])
+            from listing_settings import manual_items
+            result = manual_items(service,[match[1]],body)
     elif match := re.fullmatch(r"/api/v1/transfer/items/([a-f0-9]+)/cancel",path):
         with scheduler.cloud_imports.lock:
             result = service.cancel(match[1],body.get('runId'))
     elif match := re.fullmatch(r"/api/v1/transfer/items/([a-f0-9]+)/reset",path):
-        result = service.reset(match[1],body)
+        if body.get("mode") == "republish":
+            from listing_settings import manual_items
+            result = manual_items(service,[match[1]],body, "republish")
+        else:
+            result = service.reset(match[1],body)
         scheduler.cloud_imports.kick()
     elif match := re.fullmatch(r"/api/v1/transfer/items/([a-f0-9]+)/retry",path):
         with scheduler.cloud_imports.lock:
-            result = service.retry(match[1])
+            with scheduler._connection() as c:
+                item = c.execute("SELECT product_id,status FROM transfer_items WHERE id=? AND owner=? AND deleted=0",(match[1],service.owner())).fetchone()
+            if item and item["product_id"] and item["status"]=="ready":
+                from listing_settings import manual_items
+                result = manual_items(service,[match[1]],body)
+            else:
+                result = service.retry(match[1])
         scheduler.cloud_imports.kick()
     elif match := re.fullmatch(r"/api/v1/transfer/products/([a-z0-9-]+)/resolve",path):
         with scheduler.cloud_imports.lock:

@@ -39,6 +39,8 @@ class Transfers:
             init_reset_schema(c)
             from manual_prices import init_schema
             init_schema(c)
+            from listing_settings import init_schema as init_listing_schema
+            init_listing_schema(c)
             if 'collection_log' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
                 c.execute("ALTER TABLE transfer_items ADD COLUMN collection_log TEXT")
                 c.commit()
@@ -375,6 +377,7 @@ class Transfers:
             item.update(sourcePlatform=platform_of(item['url']),tmallDefaultPrice=frozen.get('tmallDefaultPrice'))
             product = None
             item.update(canDelete=True, canTrigger=False, canCancel=False, cancelRunId='',
+                        canEditSettings=False, settingsEditReason='商品资料尚未准备完成',
                         canSetPrice=False, priceEditReason='商品资料尚未准备完成', missingPriceCount=0)
             if item["product_id"]:
                 product = self.product(item["product_id"],owner)
@@ -387,6 +390,10 @@ class Transfers:
                 if media['state']!='available':item['thumbnail']=None
                 from manual_prices import edit_reason
                 reason = edit_reason(product,item,bool(active and active['batch_id']==product['batch_id']),media['state']=='restoring')
+                from listing_settings import current_settings
+                settings = current_settings(doc)
+                item.update(**settings, adjustment=settings.get('priceAdjustment', '0.00'),
+                            canEditSettings=not reason, settingsEditReason=reason.replace('设置价格','修改设置').replace('价格只读','设置只读'))
                 item.update(canSetPrice=not reason,priceEditReason=reason,
                             missingPriceCount=sum(r.get('salePrice') is None for r in doc.get('skuRows',[])))
                 busy = product['state'] in ('claimed','publishing','pending_verification') or (active and active['batch_id']==product['batch_id'] and active['claimed_at'])

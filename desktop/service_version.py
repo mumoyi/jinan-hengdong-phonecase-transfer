@@ -1,2 +1,2 @@
-VERSION = "1.0.16"
+VERSION = "1.0.17"
 SERVICE_ID = "jinan-hengdong.phonecase-transfer"

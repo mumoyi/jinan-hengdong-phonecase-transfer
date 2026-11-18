@@ -7,8 +7,10 @@ const item=(id,productState,canDelete,canTrigger)=>({id,product_id:'p-'+id,produ
 const state={items:[item('waiting','queued',true,true),item('confirm','draft',true,false),item('running','claimed',false,false),item('done','success',true,false)]};
 state.items[2].canCancel=true;state.items[2].cancelRunId='run-test';
 const selected=new Set(),calls=[];let confirmed=false;
-const context=vm.createContext({$,node,state,selected,status:i=>i.productState,button:(label,fn)=>Object.assign(node('button',label),{onclick:fn}),openProduct:()=>{},publish:()=>{},notify:()=>{},showTab:()=>{},requestId:'old',crypto:{randomUUID:()=> 'next'},confirm:()=>confirmed,action:fn=>fn(),refresh:async()=>{},api:async(path,body)=>{calls.push({path,body});return {items:body?.itemIds?.map(id=>({id,deleted:true}))||[],message:'已通知上架助手'}}});
+const context=vm.createContext({$,node,state,selected,status:i=>i.productState,button:(label,fn)=>Object.assign(node('button',label),{onclick:fn}),openProduct:()=>{},openRecordSettings:()=>{},publish:()=>{},reviewedPublish:async ids=>calls.push({path:"review",ids}),notify:()=>{},showTab:()=>{},requestId:'old',crypto:{randomUUID:()=> 'next'},confirm:()=>confirmed,action:fn=>fn(),refresh:async()=>{},api:async(path,body)=>{calls.push({path,body});return {items:body?.itemIds?.map(id=>({id,deleted:true}))||[],message:'已通知上架助手'}}});
 vm.runInContext(source.slice(source.indexOf('function selectedItems()'),source.indexOf('async function loadFlowErrors()')),context);
+const recordScript=fs.readFileSync("desktop/listing_settings_ui.py","utf8");
+vm.runInContext(recordScript.slice(recordScript.indexOf("async function reviewSelected()"),recordScript.indexOf("$('recordSettingsMode').onchange=")),context);
 vm.runInContext(source.split('\n').find(line=>line.startsWith("$('publishSelected').onclick=")),context);
 (async()=>{
   context.renderRecords();const rows=$('items').children;
@@ -19,7 +21,7 @@ vm.runInContext(source.split('\n').find(line=>line.startsWith("$('publishSelecte
   await buttons(rows[2]).find(b=>b.textContent==='取消运行').onclick();assert.equal(calls[0].path,'items/running/cancel');assert.equal(calls[0].body.runId,'run-test');calls.length=0;
   $('selectAll').checked=true;$('selectAll').onchange();assert.equal(selected.size,3);
   assert.equal($('publishSelected').disabled,false);assert.equal($('deleteSelected').disabled,false);
-  await $('publishSelected').onclick();assert.equal(calls[0].path,'items/start');assert.deepEqual(Array.from(calls[0].body.itemIds),['waiting','confirm']);calls.length=0;
+  await $('publishSelected').onclick();assert.equal(calls[0].path,'review');assert.deepEqual(Array.from(calls[0].ids),['p-confirm']);assert.equal(calls[1].path,'items/start');assert.deepEqual(Array.from(calls[1].body.itemIds),['waiting']);calls.length=0;
   $('selectAll').checked=true;$('selectAll').onchange();
   await context.deleteItems(['waiting']);assert.equal(calls.length,0);
   confirmed=true;await $('deleteSelected').onclick();assert.equal(calls[0].path,'items/delete');assert.equal(calls[0].body.itemIds.length,3);

@@ -253,6 +253,8 @@ class LinkProducts:
                 if source.get('sourcePlatform') == 'tmall':
                     document['pricingRuleVersion'] = 'tmall-default-v1'
                     document['pricing']['adjustment'] = '0.00'
+            from listing_settings import current_settings
+            document["initialListingSettings"] = current_settings(document)
             document = apply_attributes(document)
             document, _ = prepare(document, root)
             with self.scheduler._transaction() as c:
@@ -272,7 +274,7 @@ class LinkProducts:
             raise self.Error(409, "商品已进入执行队列，资料已冻结")
         # The downloaded media inventory is owned by the service.
         document["materials"] = row["document"]["materials"]
-        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials", "manualPrices", "tmallDefaultPrice", "tmallExcludedKeywords", "selectedSpecValues"):
+        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials", "manualPrices", "tmallDefaultPrice", "tmallExcludedKeywords", "selectedSpecValues", "initialListingSettings"):
             if key in row["document"]:
                 document[key] = row["document"][key]
             else:
