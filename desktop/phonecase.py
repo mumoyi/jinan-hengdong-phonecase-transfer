@@ -221,6 +221,8 @@ class LinkProducts:
             (folder / "标题.txt").write_text(source.get("title") or "", encoding="utf-8-sig")
             entries, auxiliary = [], []
             import shutil
+            if not any(item['kind'] == 'detail' for item in materials):
+                materials = list(materials) + [dict(item, kind='detail') for item in materials if item['kind'] == 'main']
             for item in materials:
                 number = item['index'] + 1
                 if item['kind'] == 'main':

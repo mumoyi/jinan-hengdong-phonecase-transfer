@@ -120,7 +120,7 @@ class TmallTransferTests(unittest.TestCase):
         self.assertEqual(len(prepare(doc,self.s.links.root(p['batch_id']))[0]['resolved']['images']['sku']),1)
         self.assertEqual(doc['skuRows'][0]['salePrice'],'25.00')
         self.assertEqual(len(doc['originalSource']['variants']),12)
-        self.assertEqual(len(doc['materials']),4)
+        self.assertEqual(len(doc['materials']),5)
         self.assertEqual(self.h.count('runs'),0)
         self.s.transfer.publish([p['id']]);claim=self.s.claim('p4')
         worker=self.s.links.products(claim['runId'],claim['runToken'])['products'][0]
