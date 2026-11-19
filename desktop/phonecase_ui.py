@@ -42,7 +42,7 @@ const latest=text.trim().split('\n').filter(line=>line.trim()).pop();box.append(
 const details=node('details'),content=node('pre',text||'暂无采集日志');details.open=collectionLogsOpen.has(key);details.ontoggle=()=>{if(!details.isConnected)return;details.open?collectionLogsOpen.add(key):collectionLogsOpen.delete(key)};details.append(node('summary','采集日志'),content);box.append(details);row.append(box)
 }
 function canPublish(item){return item.mediaState!=='restoring'&&['draft','confirmed'].includes(item.productState)&&item.status!=='duplicate'}
-function canStart(item){return canPublish(item)||item.canTrigger}
+function canStart(item){return canPublish(item)||item.canTrigger||(item.productState==='failed'&&item.canEditSettings===true)}
 function updateSelection(){const chosen=selectedItems();$('settingsSelected').disabled=$('restoreSettingsSelected').disabled=!chosen.some(i=>i.product_id);$('priceSelected').disabled=!chosen.some(i=>i.product_id);$('deleteSelected').disabled=!chosen.some(i=>i.canDelete);$('publishSelected').disabled=!chosen.some(canStart);const count=state.items.filter(i=>i.canDelete||canPublish(i)).length;$('selectAll').checked=count>0&&chosen.length===count;$('selectAll').indeterminate=chosen.length>0&&chosen.length<count}
 function renderRecords(){
 const counts={};for(const item of state.items)counts[status(item)]=(counts[status(item)]||0)+1;

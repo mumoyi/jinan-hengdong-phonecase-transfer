@@ -225,3 +225,39 @@ class ListingSettingsTests(unittest.TestCase):
         self.assertNotEqual(old['runId'],new['runId'])
         with self.assertRaises(APIError):self.s.links.product_event(old['runId'],old['runToken'],p['id'],{'status':'failed','snapshotHash':old_doc['snapshotHash']})
         self.assertEqual(self.s.links.products(new['runId'],new['runToken'])['products'][0]['skuRows'][0]['stock'],7)
+
+    def test_bulk_retry_finished_failures_requeues_once_in_order(self):
+        from datetime import timedelta
+        from main import now_local
+        p=self.product('failed-one');q=self.product('failed-two');self.manual(p)
+        self.save([self.change(p,'keep'),self.change(q,'keep')],'publish','initial-bulk')
+        old_runs=[]
+        for product in (p,q):
+            claim=self.s.claim('p4');old_runs.append(claim)
+            self.assertEqual(claim['productIds'],[product['id']])
+            doc=self.s.links.products(claim['runId'],claim['runToken'])['products'][0]
+            self.s.links.product_event(claim['runId'],claim['runToken'],product['id'],{'status':'failed','snapshotHash':doc['snapshotHash'],'message':'模拟明确失败'})
+            active=next(i for i in self.s.transfer.state()['items'] if i['product_id']==product['id'])
+            self.assertFalse(active['canEditSettings'])
+            self.s.report_result(claim['runId'],claim['runToken'],{'status':'partial_failed'})
+            self.s.advance_queue(now_local()+timedelta(minutes=1))
+        items=self.s.transfer.state()['items']
+        self.assertTrue(all(i['productState']=='failed' and i['canEditSettings'] for i in items))
+        self.s.transfer.save_defaults({'stock':8})
+        self.assertTrue(all(self.view(product)['differences']==['stock'] for product in (p,q)))
+        changes=[self.change(p,'keep'),self.change(q,'current')]
+        retried=self.save(changes,'publish','retry-bulk')
+        self.assertEqual([i['status'] for i in retried['items']],['queued','queued'])
+        self.assertEqual([i['generation'] for i in retried['items']],[2,2])
+        self.assertEqual(self.save(changes,'publish','retry-bulk'),retried)
+        self.s.advance_queue(now_local()+timedelta(minutes=1))
+        self.assertEqual(self.h.count('runs'),3)
+        first=self.s.claim('p4');self.assertEqual(first['productIds'],[p['id']])
+        self.assertNotEqual(first['runId'],old_runs[0]['runId'])
+        self.assertNotEqual(first['runToken'],old_runs[0]['runToken'])
+        self.assertEqual(self.s.links.products(first['runId'],first['runToken'])['products'][0]['skuRows'][0]['salePrice'],'50.00')
+        self.s.report_result(first['runId'],first['runToken'],{'status':'partial_failed'})
+        self.s.advance_queue(now_local()+timedelta(minutes=1))
+        second=self.s.claim('p4');self.assertEqual(second['productIds'],[q['id']])
+        self.assertEqual(self.s.links.products(second['runId'],second['runToken'])['products'][0]['skuRows'][0]['stock'],8)
+        self.assertEqual(self.h.count('runs'),4)
