@@ -301,7 +301,11 @@ def cancel_items(service, payload):
                         seen.add(item['id'])
                         if not capability['canCancelListing']:
                             results.append({'itemId':change['itemId'],'message':'没有需要取消的运行或排队'});continue
-                        if product: end_batch(s,c,product)
+                        if product:
+                            end_batch(s,c,product)
+                            restored = c.execute("UPDATE media_jobs SET status='cancelled',message='用户取消恢复后的上架' WHERE kind='restore' AND status IN ('queued','running') AND json_extract(payload,'$.product')=?",(product['id'],)).rowcount
+                            if restored:
+                                c.execute("INSERT OR REPLACE INTO media_products VALUES(?,'restore_failed','恢复图片已取消，可重新上架时恢复')",(product['id'],))
                         c.execute("UPDATE bulk_publish_intents SET status='ended' WHERE owner=? AND item_id=?",(owner,item['id']))
                         s._log(c,'已取消所选商品的运行及排队',scope=product['batch_id'] if product else item['id'])
                         results.append({'itemId':change['itemId'],'status':'cancelled','message':'本次运行及排队已取消'})

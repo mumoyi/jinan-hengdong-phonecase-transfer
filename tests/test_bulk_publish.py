@@ -197,6 +197,15 @@ class BulkPublishTests(unittest.TestCase):
         self.s.cloud_imports.poll_one();self.assertEqual(self.h.h.count('runs'),0)
         self.assertEqual(self.s.transfer.state()['items'][0]['recordStatus'],'pending')
 
+    def test_cancel_pending_image_restore_does_not_requeue(self):
+        p=self.product();self.h.set_state(p,'failed')
+        self.s.media.enqueue('1','cleanup',{},'cleanup');self.s.media.run_one()
+        self.run_bulk([p]);item=self.item(p)
+        bulk.cancel_items(self.s.transfer,{'requestId':'cancel-restore','items':[{'itemId':item['id'],'generation':item['generation'],'runId':None}]})
+        self.s.media.run_one();self.s.advance_queue()
+        self.assertEqual(self.h.h.count('runs'),0);self.assertEqual(self.s.links.get(p['id'])['state'],'cancelled')
+        self.assertEqual(self.s.media.state(p['id'])['state'],'restore_failed')
+
     def test_crash_after_commit_before_signal_recovers_without_second_generation(self):
         p=self.product(auto=True);iid=self.item(p)['id'];body=self.request([iid])
         with patch('bulk_publish.finalize',side_effect=RuntimeError('crash')):
