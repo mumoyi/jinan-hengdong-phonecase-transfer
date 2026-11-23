@@ -186,10 +186,15 @@ class CloudImports:
                 product = self.scheduler.links.get(job["product_id"])
                 if product["document"]["transferItemId"] != job["id"]:
                     self.update(job["id"], status="duplicate", message="该商品已有搬货记录")
+                    self.scheduler.advance_queue()
                     return
-                if not job["confirm_first"]:
-                    self.scheduler.transfer.publish([product["id"]], owner=owner)
                 self.update(job["id"], status="ready", attempts=0, message="", next_poll=0, progress_text="")
+                with self.scheduler._connection() as c:
+                    intent = c.execute("SELECT status FROM bulk_publish_intents WHERE owner=? AND item_id=? AND generation=?",(owner,job['id'],job['generation'])).fetchone()
+                if intent:
+                    self.scheduler.advance_queue()
+                elif not job["confirm_first"]:
+                    self.scheduler.transfer.publish([product["id"]], owner=owner)
             except Exception as exc:
                 if self.scheduler.stop_event.is_set():
                     return

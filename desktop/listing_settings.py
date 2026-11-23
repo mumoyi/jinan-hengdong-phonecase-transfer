@@ -64,6 +64,9 @@ def context(service, c, owner, pid):
               'reason':reason.replace('设置价格', '修改设置').replace('价格只读', '设置只读'),
               'differences':[k for k in current if current[k] != defaults[k]],
               'skuCount':len(doc.get('skuRows', [])), 'manualPriceCount':len(doc.get('manualPrices', {}))}
+    if item:
+        from bulk_publish import cancel_capability
+        public.update(cancel_capability(c,item,product))
     return product, item, public
 
 

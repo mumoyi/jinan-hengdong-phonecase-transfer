@@ -41,6 +41,8 @@ class Transfers:
             init_schema(c)
             from listing_settings import init_schema as init_listing_schema
             init_listing_schema(c)
+            from bulk_publish import init_schema as init_bulk_schema
+            init_bulk_schema(c)
             if 'collection_log' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
                 c.execute("ALTER TABLE transfer_items ADD COLUMN collection_log TEXT")
                 c.commit()
@@ -420,6 +422,18 @@ class Transfers:
             if item.get('mediaState')=='restoring':
                 item.update(progressText='恢复图片',resetModes=[],canDelete=False,canTrigger=False)
             item['resetRunId'] = active['id'] if product and active and active['batch_id']==product['batch_id'] else None
+            from bulk_publish import record_status
+            item['recordStatus'] = record_status(item,active)
+            from bulk_publish import cancel_capability, resolve
+            with self.scheduler._connection() as c:
+                if item['status']=='duplicate' and product:
+                    try:
+                        original,_ = resolve(self,c,owner,item['id'])
+                        item.update(cancel_capability(c,original,product))
+                    except self.Error:
+                        item.update(canCancelListing=False,cancelListingRunId=None,cancelGeneration=item['generation'])
+                else:
+                    item.update(cancel_capability(c,item,product))
         return {"autoShutdown":self.scheduler.auto_shutdown.public(),"account":cloud.public_config(),"defaults":self.defaults(owner),"items":items,
                 "assistant": {"status":active["status"] if active else ("seen" if latest else "unverified"),
                               "runId":active["id"] if active else None,

@@ -314,6 +314,10 @@ class Scheduler:
         with self._lock:
             if hasattr(self,'media') and self.media.busy():
                 return
+            from bulk_publish import cleanup_signals, resume_pending
+            cleanup_signals(self)
+            with self._transaction() as connection:
+                resume_pending(self,connection,owner)
             with self._connection() as connection:
                 active = connection.execute("SELECT active_run_id FROM service_state WHERE id = 1").fetchone()["active_run_id"]
                 if active:
@@ -326,9 +330,23 @@ class Scheduler:
                     if active:
                         return
                     item = connection.execute(
-                        "SELECT q.run_date, q.batch_id, q.status FROM night_queue q JOIN link_products p ON p.batch_id=q.batch_id WHERE q.status IN ('queued', 'running') AND json_extract(p.document, '$.ownerId')=? ORDER BY q.run_date, q.position LIMIT 1", (owner,)
+                        """SELECT q.run_date, q.batch_id, q.status,COALESCE(chosen.priority,0) AS priority FROM night_queue q JOIN link_products p ON p.batch_id=q.batch_id
+                        LEFT JOIN (SELECT i.product_id,MAX(b.sequence) AS priority,MIN(b.position) AS position
+                            FROM bulk_publish_intents b JOIN transfer_items i ON i.id=b.item_id AND i.owner=b.owner AND i.generation=b.generation
+                            WHERE b.status IN ('pending','queued') AND i.deleted=0 GROUP BY i.product_id) chosen ON chosen.product_id=p.id
+                        WHERE q.status IN ('queued', 'running') AND json_extract(p.document, '$.ownerId')=?
+                        ORDER BY COALESCE(chosen.priority,0) DESC,chosen.position,q.run_date,q.position LIMIT 1""", (owner,)
                     ).fetchone()
                     if not item:
+                        return
+                    pending_priority = connection.execute("""SELECT MAX(b.sequence) FROM bulk_publish_intents b
+                        JOIN transfer_items i ON i.id=b.item_id AND i.owner=b.owner AND i.generation=b.generation
+                        LEFT JOIN link_products p ON p.id=i.product_id LEFT JOIN media_products m ON m.product=p.id
+                        WHERE b.owner=? AND b.status='pending' AND i.deleted=0
+                        AND i.status IN ('queued','collecting','downloading','preparing','ready','duplicate')
+                        AND COALESCE(m.state,'available')!='restore_failed'
+                        AND (i.product_id='' OR p.state IN ('draft','confirmed','queued'))""",(owner,)).fetchone()[0]
+                    if pending_priority and pending_priority > item['priority']:
                         return
                     batch_id = item["batch_id"]
                     connection.execute("UPDATE night_queue SET status = 'running' WHERE run_date = ? AND batch_id = ?", (item["run_date"], batch_id))

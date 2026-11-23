@@ -1,0 +1,25 @@
+"""Batch-wide publishing review, including records still being collected."""
+DIALOG = r'''<dialog id="bulkPublish"><div class="row"><h2>批量上架</h2><span class="spacer"></span><button id="bulkClose" class="secondary">关闭</button></div>
+<p>本次选择优先，结束服务中的旧运行并重新触发。不会停止影刀正在执行的动作。</p>
+<p id="bulkWarning" class="notice" hidden>所选商品包含执行中或待核实记录，若此前已实际发布但未回报，再次上架可能重复发布。</p>
+<div id="bulkError" class="notice error" hidden></div>
+<div id="bulkChoices" class="row"><button id="bulkKeep" class="secondary">全部沿用商品设置</button><button id="bulkCurrent" class="secondary">全部应用当前设置</button></div>
+<div id="bulkRows"></div><button id="bulkSubmit">确认并触发上架</button></dialog>'''
+
+SCRIPT = r'''
+let bulkContext=null,bulkBusy=false;
+const bulkActions={publish:'重新安排上架',collecting:'继续采集，完成后上架',recollect:'重新采集，完成后上架',restoring:'恢复图片后上架',skipped:'已上架，跳过'};
+function closeBulk(){if(bulkBusy)return;bulkContext=null;$('bulkPublish').close()}
+function renderBulk(){const c=bulkContext;$('bulkRows').replaceChildren();$('bulkWarning').hidden=!c.items.some(i=>i.uncertain);$('bulkChoices').hidden=!!c.result;$('bulkSubmit').hidden=!!c.result;
+for(const p of c.items){const section=node('section');section.append(node('h3',p.title||p.itemId));if(c.result){const r=c.result.items.find(i=>i.itemId===p.itemId);section.append(node('p',r?.error||r?.message||'处理结果待刷新'));}else{section.append(node('p',p.error||bulkActions[p.action]||'准备上架'));if(p.canCancelListing)section.append(button('取消运行',()=>action(()=>cancelBulkItem(p)),true));if(p.current&&p.action!=='skipped'){const table=node('table'),head=node('tr');for(const v of ['参数','商品现用设置','当前通用设置'])head.append(node('th',v));table.append(head);for(const k of Object.keys(p.current)){const row=node('tr');if(p.differences.includes(k))row.style.background='#fff4d9';row.append(node('td',recordLabels[k]),node('td',recordValue(k,p.current[k])),node('td',recordValue(k,p.defaults[k])));table.append(row)}const scroll=node('div');scroll.className='scroll';scroll.append(table);section.append(scroll);const select=node('select');select.setAttribute('aria-label','上架设置选择 '+p.title);for(const [value,label] of [['keep','沿用商品设置并上架'],['current','应用当前设置并上架']]){const o=node('option',label);o.value=value;select.append(o)}select.value=c.choices[p.itemId]||'keep';select.onchange=()=>c.choices[p.itemId]=select.value;section.append(select)}}$('bulkRows').append(section)}}
+async function openBulkPublish(ids){if(bulkBusy)return;const owner=state.account.username;const result=await api('items/bulk-preview',{itemIds:ids});if(owner!==state.account.username)return;bulkContext={owner,items:result.items,choices:{}};$('bulkError').hidden=true;renderBulk();if(!$('bulkPublish').open)$('bulkPublish').showModal();if(!result.items.some(p=>p.differences?.length||p.uncertain||p.error))await submitBulk()}
+async function cancelBulkItem(p){if(bulkBusy)return;const c=bulkContext;await cancelListingItems([{id:p.itemId,cancelGeneration:p.cancelGeneration,cancelListingRunId:p.cancelListingRunId}]);if(bulkContext!==c)return;const updated=await api('items/bulk-preview',{itemIds:c.items.map(i=>i.itemId)});c.items=updated.items;renderBulk()}
+async function submitBulk(){if(bulkBusy||!bulkContext||bulkContext.result)return;const c=bulkContext;if(c.owner!==state.account.username){closeBulk();return}bulkBusy=true;$('bulkSubmit').disabled=true;$('bulkClose').disabled=true;$('bulkError').hidden=true;
+const items=c.items.map(p=>({itemId:p.itemId,actualItemId:p.actualItemId,generation:p.generation,revision:p.revision,defaultsHash:p.defaultsHash,mode:c.choices[p.itemId]||'keep'}));
+const signature='bulk-publish:'+JSON.stringify([c.owner,items]);let requestId=localStorage.getItem(signature);if(!requestId){requestId=crypto.randomUUID();localStorage.setItem(signature,requestId)}
+try{c.result=await api('items/bulk-publish',{items,requestId});localStorage.removeItem(signature);renderBulk();await refresh()}catch(e){$('bulkError').textContent=e.message;$('bulkError').hidden=false}finally{bulkBusy=false;$('bulkSubmit').disabled=false;$('bulkClose').disabled=false}}
+$('bulkClose').onclick=closeBulk;$('bulkPublish').oncancel=e=>{e.preventDefault();closeBulk()};$('bulkSubmit').onclick=()=>action(submitBulk);
+for(const [id,mode] of [['bulkKeep','keep'],['bulkCurrent','current']])$(id).onclick=()=>{if(bulkBusy)return;for(const p of bulkContext.items)bulkContext.choices[p.itemId]=mode;renderBulk()};
+async function cancelListingItems(chosen){if(!chosen.length)return;const items=chosen.map(i=>({itemId:i.id,generation:i.cancelGeneration??i.generation,runId:i.cancelListingRunId??null}));const signature='bulk-cancel:'+JSON.stringify([state.account.username,items]);let requestId=localStorage.getItem(signature);if(!requestId){requestId=crypto.randomUUID();localStorage.setItem(signature,requestId)}const result=await api('items/bulk-cancel',{items,requestId});localStorage.removeItem(signature);notify(result.message||result.items.map(i=>i.error||i.message).join('；'),!!result.message||result.items.some(i=>i.error));await refresh()}
+$('cancelSelected').onclick=()=>action(()=>cancelListingItems(selectedItems()));
+'''

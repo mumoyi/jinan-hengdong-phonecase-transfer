@@ -82,6 +82,15 @@ def handle_post(handler,path):
     service = scheduler.transfer
     if path == '/api/v1/transfer/auto-shutdown':
         result = scheduler.auto_shutdown.set(body.get('enabled'))
+    elif path == '/api/v1/transfer/items/bulk-preview':
+        from bulk_publish import preview
+        result = preview(service,body)
+    elif path == '/api/v1/transfer/items/bulk-publish':
+        from bulk_publish import execute
+        result = execute(service,body)
+    elif path == '/api/v1/transfer/items/bulk-cancel':
+        from bulk_publish import cancel_items
+        result = cancel_items(service,body)
     elif path == '/api/v1/transfer/listing-settings/preview':
         from listing_settings import preview
         result = preview(service,body)
