@@ -147,7 +147,13 @@ def execute(service, payload):
     validate_ids(service,{'itemIds':[i.get('itemId') for i in changes]})
     if not isinstance(key,str) or not 1 <= len(key) <= 128:
         raise service.Error(400,'请刷新后重试')
-    body = encode(changes)
+    parent = payload.get('parentBatchId')
+    if parent is not None:
+        from listing_history import read
+        history = read(service,parent)
+        allowed = {m['actualItemId'] for m in history['items']} | {m['itemId'] for m in history['items']}
+        if any(i['itemId'] not in allowed for i in changes): raise service.Error(400,'商品不属于该上架批次')
+    body = encode(changes) if parent is None else encode({'items':changes,'parentBatchId':parent})
     with s.cloud_imports.lock, s._lock:
         if owner != service.owner(): raise service.Error(409,'账号已变化，请刷新')
         with s._connection() as c:
@@ -224,7 +230,9 @@ def execute(service, payload):
                 results.append(result)
             order = {change['itemId']:index for index,change in enumerate(changes)}
             results.sort(key=lambda r:order[r['itemId']])
-            c.execute('UPDATE bulk_publish_requests SET response=? WHERE sequence=?',(encode({'items':results}),seq))
+            from listing_history import create
+            create(c,seq,owner,changes,results,parent)
+            c.execute('UPDATE bulk_publish_requests SET response=? WHERE sequence=?',(encode({'items':results,'batchId':seq}),seq))
         return finalize(service,seq)
 
 
@@ -247,6 +255,8 @@ def finalize(service, sequence):
                 else:
                     r['message'] = error or '等待前一条完成'
                     if error: r.update(status='signal_failed',error=error)
+                    if error:
+                        c.execute("UPDATE listing_members SET status='signal_failed',message=? WHERE batch_id=? AND item_id=? AND terminal=0",(error,sequence,r['itemId']))
             elif r['status']=='collecting': r['message']='正在采集，准备完成后上架'
             elif r['status']=='restoring': r['message']='正在恢复图片，完成后上架'
         c.execute('UPDATE bulk_publish_requests SET response=?,finalized=1 WHERE sequence=?',(encode(result),sequence))

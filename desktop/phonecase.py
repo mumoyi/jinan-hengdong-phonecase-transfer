@@ -398,10 +398,18 @@ class LinkProducts:
         row = c.execute("SELECT * FROM link_products WHERE batch_id=?", (run["batch_id"],)).fetchone()
         if not row:
             return
-        if row["state"] in ("queued", "claimed", "publishing"):
-            state = "pending_verification" if row["state"] == "publishing" else "failed"
+        state = row["state"]
+        if result.get("status") == "success" and row["run_id"] == run["id"] and state in ("claimed", "publishing"):
+            state = "success"
+            c.execute("UPDATE link_products SET state='success',message='上架流程回报成功' WHERE id=?", (row["id"],))
+        elif result.get("status") == "success" and state in ("failed", "pending_verification"):
+            message = "运行回报成功，但商品已明确失败或待核实，请检查发布结果"
+            c.execute("UPDATE link_products SET message=? WHERE id=?", (message,row["id"]))
+            result["message"] = message
+        elif state in ("queued", "claimed", "publishing"):
+            state = "pending_verification" if state == "publishing" else "failed"
             c.execute("UPDATE link_products SET state=?,message='执行中断，需检查商品状态' WHERE id=?", (state, row["id"]))
-        if row["state"] != "success":
+        if state != "success":
             result.update(status="partial_failed", processedProducts=[], failedProducts=[row["id"]])
         else:
             result.update(status="success", processedProducts=[row["id"]], failedProducts=[])

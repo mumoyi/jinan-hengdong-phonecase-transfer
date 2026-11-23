@@ -43,6 +43,8 @@ class Transfers:
             init_listing_schema(c)
             from bulk_publish import init_schema as init_bulk_schema
             init_bulk_schema(c)
+            from listing_history import init_schema as init_history_schema
+            init_history_schema(c)
             if 'collection_log' not in {row['name'] for row in c.execute('PRAGMA table_info(transfer_items)')}:
                 c.execute("ALTER TABLE transfer_items ADD COLUMN collection_log TEXT")
                 c.commit()

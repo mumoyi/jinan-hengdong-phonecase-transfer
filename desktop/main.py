@@ -126,7 +126,12 @@ class Scheduler:
             connection = self._connect()
             connection.execute("BEGIN IMMEDIATE")
             try:
+                if getattr(self, "media", None):
+                    from listing_history import sync
+                    sync(connection)
                 yield connection
+                if getattr(self, "media", None):
+                    sync(connection)
                 connection.commit()
                 if getattr(self, "auto_shutdown", None):
                     self.auto_shutdown.observe(connection)
@@ -377,6 +382,8 @@ class Scheduler:
                                 "INSERT INTO runs (id, batch_id, app_id, run_token, trigger_file, status, created_at) VALUES (?, ?, ?, ?, ?, 'waiting_claim', ?)",
                                 (run_id, batch_id, next_app["app_id"], token, trigger_name, timestamp()),
                             )
+                            from listing_history import bind_run
+                            bind_run(connection, run_id, batch_id)
                             connection.execute("UPDATE batch_apps SET status = 'waiting' WHERE batch_id = ? AND app_id = ?", (batch_id, next_app["app_id"]))
                             connection.execute("UPDATE service_state SET active_run_id = ?, next_dispatch_at = NULL WHERE id = 1", (run_id,))
                             self._log(connection, f"已通过重命名发布 {next_app['app_id']} 文件触发信号", scope=batch_id, data={"runId": run_id, "signal": str(signal_path)})
@@ -660,17 +667,8 @@ class Scheduler:
         owner = self.cloud_imports.account_id()
         if not owner:
             return []
-        with self._connection() as connection:
-            rows = connection.execute(
-                """SELECT e.*, p.document FROM events e
-                   JOIN link_products p ON p.batch_id = e.scope
-                   WHERE e.level = 'error' AND EXISTS (
-                     SELECT 1 FROM transfer_items i WHERE i.product_id = p.id AND i.owner = ?)
-                   ORDER BY e.id DESC LIMIT ?""", (owner, limit)
-            ).fetchall()
-        return [{"createdAt": row["created_at"], "scope": row["scope"], "message": row["message"],
-                 "productTitle": json_load(row["document"], {}).get("title", ""),
-                 "data": json_load(row["data_json"], {})} for row in rows]
+        from listing_history import flow_errors
+        return flow_errors(self, owner, limit)
 
     def status(self) -> dict[str, Any]:
         with self._connection() as connection:

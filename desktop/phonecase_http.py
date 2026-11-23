@@ -30,6 +30,12 @@ def handle_get(handler, parsed):
         handler._json(200,handler.scheduler.media.cleanup_preview(service.owner()))
     elif match := re.fullmatch(r'/api/v1/transfer/excel/([a-f0-9]+)',path):
         handler._json(200,handler.scheduler.excel.get(service.owner(),match[1]))
+    elif path == '/api/v1/transfer/listing-batches':
+        from listing_history import read
+        handler._json(200,read(service))
+    elif match := re.fullmatch(r'/api/v1/transfer/listing-batches/(\d+)',path):
+        from listing_history import read
+        handler._json(200,read(service,int(match[1])))
     elif path == "/api/v1/transfer/errors":
         handler._json(200,{"events":handler.scheduler.flow_errors()})
     elif match := re.fullmatch(r'/api/v1/transfer/products/([a-z0-9-]+)/specs',path):

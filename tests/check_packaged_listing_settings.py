@@ -26,10 +26,10 @@ class BundledCode(importlib.abc.MetaPathFinder,importlib.abc.Loader):
 sys.meta_path.insert(0,BundledCode())
 sys.path[:0]=[str(root/'tests'),str(root/'desktop')]
 import service_version
-assert service_version.VERSION=='1.0.19'
+assert service_version.VERSION=='1.0.20'
 suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName(name) for name in
-    ('test_bulk_publish','test_listing_settings','test_manual_prices','test_tmall_transfer','test_detail_fallback'))
+    ('test_listing_history','test_bulk_publish','test_listing_settings','test_manual_prices','test_tmall_transfer','test_detail_fallback'))
 result=unittest.TextTestRunner(verbosity=1).run(suite)
-assert {'bulk_publish','bulk_publish_ui','listing_settings','listing_settings_ui','transfer','phonecase','phonecase_http'}.issubset(loaded),loaded
+assert {'listing_history','listing_history_ui','bulk_publish','bulk_publish_ui','listing_settings','listing_settings_ui','transfer','phonecase','phonecase_http'}.issubset(loaded),loaded
 print('BUNDLED_VERSION='+service_version.VERSION+'; EMBEDDED_MODULES='+','.join(sorted(loaded)))
 sys.exit(not result.wasSuccessful())
