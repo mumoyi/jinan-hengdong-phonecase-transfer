@@ -36,21 +36,23 @@ class ListingHistoryTests(unittest.TestCase):
             self.s.links.product_event(claim['runId'],claim['runToken'],p['id'],{'status':state,'snapshotHash':doc['snapshotHash']})
             response=self.s.report_result(claim['runId'],claim['runToken'],{'status':'success'})
             self.assertEqual(response['status'],'partial_failed')
-            product=self.s.links.get(p['id']);self.assertEqual(product['state'],state)
+            product=self.s.links.get(p['id']);self.assertEqual(product['state'],'queued' if state=='failed' else state)
             self.assertIn('运行回报成功',product['message'])
-            self.assertEqual(self.batch(result)['items'][0]['status'],'listing_failed' if state=='failed' else 'verification')
+            self.assertEqual(self.batch(result)['items'][0]['status'],'waiting_retry' if state=='failed' else 'verification')
 
     def test_retry_preserves_finished_history_and_skips_new_success(self):
         p=self.h.product();q=self.h.product('two');result=self.h.run_bulk([p,q])
         claim=self.s.claim('p4');self.h.complete(claim)
         second=self.s.claim('p4');self.h.complete(second,True)
+        supplemental=self.s.claim('p4');self.h.complete(supplemental)
         before=self.batch(result);self.assertEqual(before['counts'],{'listing_failed':1,'success':1})
         self.h.counter+=1;body=self.h.request([self.h.item(p)['id'],self.h.item(q)['id']]);body['parentBatchId']=result['batchId']
         retry=bulk_publish.execute(self.s.transfer,body)
         self.assertEqual(self.batch(retry)['parentId'],result['batchId'])
         self.assertEqual(self.batch(retry)['counts'],{'waiting_claim':1,'skipped':1})
         self.s.report_result(claim['runId'],claim['runToken'],{'status':'success'})
-        old=self.batch(result);self.assertEqual(old['counts'],before['counts']);self.assertEqual(old['items'][0]['runId'],claim['runId'])
+        old=self.batch(result);self.assertEqual(old['counts'],before['counts']);self.assertEqual(old['items'][0]['runId'],supplemental['runId'])
+        self.assertEqual(old['items'][0]['attempts'][0]['run_id'],claim['runId'])
         self.assertEqual(bulk_publish.execute(self.s.transfer,body),retry)
 
     def test_unselected_old_run_cancelled_and_queue_order_recorded(self):
@@ -113,8 +115,9 @@ class ListingHistoryTests(unittest.TestCase):
         with patch.object(self.s,'_publish_signal',side_effect=PermissionError('signal locked')):
             r=self.h.run_bulk([p])
         self.assertEqual(r['items'][0]['status'],'signal_failed')
-        self.assertEqual(self.batch(r)['counts'],{'signal_failed':1})
-        self.s.advance_queue();self.assertEqual(self.batch(r)['counts'],{'waiting_claim':1})
+        self.assertEqual(self.batch(r)['counts'],{'waiting_retry':1})
+        self.assertEqual(self.batch(r)['items'][0]['attempts'][0]['status'],'signal_failed')
+        self.s.advance_queue(now_local()+timedelta(seconds=11));self.assertEqual(self.batch(r)['counts'],{'waiting_claim':1})
         item=self.h.item(p)
         bulk_publish.cancel_items(self.s.transfer,{'requestId':'cancel','items':[{'itemId':item['id'],'generation':item['generation'],'runId':item['cancelListingRunId']}]})
         self.assertEqual(self.batch(r)['counts'],{'cancelled':1})

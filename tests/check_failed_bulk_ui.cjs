@@ -18,7 +18,7 @@ const context=vm.createContext({$,node,state,selected,selectedItems:()=>state.it
  localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
  crypto:{randomUUID:()=>String(++seq)},refresh:async()=>{refreshCount++},action:fn=>fn(),
  api:async(path,body)=>{calls.push({path,body:structuredClone(body)});if(path.endsWith('preview'))return {items:structuredClone(views)};
-   if(lost)throw Error('response lost');return {items:body.items.map(i=>({itemId:i.itemId,status:'signaled',message:'已发出触发信号，等待影刀领取'}))}}
+   if(lost)throw Error('response lost');return {items:(body.items||[{itemId:'0'}]).map(i=>({itemId:i.itemId,status:'signaled',message:'已发出触发信号，等待影刀领取'}))}}
 });
 vm.runInContext(source.slice(source.indexOf('function canPublish('),source.indexOf('async function deleteItems(')),context);
 vm.runInContext(review.slice(review.indexOf('async function reviewSelected()'),review.indexOf("$('recordSettingsMode').onchange=")),context);
@@ -36,7 +36,7 @@ vm.runInContext(historyScript,context);
  context.setRecordFilter('listing_failed');assert.equal(selected.size,0);$('selectAll').checked=true;$('selectAll').onchange();assert.deepEqual([...selected],['0']);
  state.items[0].recordStatus='queued';context.renderRecords();assert.equal(selected.size,0);assert.equal($('selectAll').checked,false);
  context.setRecordFilter('all');assert.equal(context.visibleItems().length,6);
- assert.equal($('summary').children.length,16,'零计数分类也保留');
+ assert.equal($('summary').children.length,17,'零计数分类也保留');
  state.items[0].title='ABC 手机壳';state.items[1].title='DEF 手机壳';
  context.setRecordSearch(' abc ');assert.equal(context.visibleItems().length,1);assert.equal(context.visibleItems()[0].id,'0');
  context.setRecordSearch('');assert.equal(context.visibleItems().length,6);
@@ -55,5 +55,13 @@ vm.runInContext(historyScript,context);
  $('batchSearch').value='def';$('batchSearch').oninput();assert.equal(vm.runInContext('historyVisible(historyBatches[0]).length',context),1);
  calls.length=0;await context.retryHistory({id:7},['0']);await context.submitBulk();assert.equal(calls.at(-1).body.parentBatchId,7);
  context.resetHistory();assert.equal($('recordSearch').value,'');assert.equal(vm.runInContext('historySelected.size',context),0);
+ calls.length=0;const retryItem={id:'0',generation:2,retryTriggerRunId:'old-run'};
+ lost=true;await assert.rejects(context.retryTrigger(retryItem));const triggerId=calls.at(-1).body.requestId;
+ lost=false;await Promise.all([context.retryTrigger(retryItem),context.retryTrigger(retryItem)]);
+ assert.equal(calls.length,2);assert.equal(calls.at(-1).body.requestId,triggerId);assert.equal(calls.at(-1).path,'items/0/retry-trigger');
+ vm.runInContext("historyBatches=[{id:8,createdAt:'2026-11-23T15:14:00Z',finished:1,total:1,counts:{listing_failed:1},items:[{itemId:'0',actualItemId:'0',title:'ABC',status:'listing_failed',attempts:[{round:1,status:'timeout',started_at:'2026-11-23T15:14:00Z'},{round:2,status:'listing_failed',started_at:'2026-11-23T15:18:00Z'}]}]}];historyId=8;renderHistory()",context);
+ const textTree=n=>[n.textContent,...n.children.map(textTree)].join(' ');const batchText=textTree($('batchDetail'));
+ assert.ok(batchText.includes('第一轮：'));assert.ok(batchText.includes('补试轮：'));
+ console.log('MANUAL_TRIGGER_DOUBLE_CLICK=PASS; MANUAL_TRIGGER_RESPONSE_REPLAY=PASS; ROUND_HISTORY=PASS');
  console.log('ALL_STATES_SENT=PASS; VISIBLE_SELECT_ALL=PASS; FILTER_REFRESH=PASS; SETTINGS_REVIEW=PASS; UNCERTAIN_NOTICE=PASS; LOST_RESPONSE_REPLAY=PASS; FRESH_CLICK=PASS; BULK_CANCEL=PASS; TITLE_SEARCH=PASS; BATCH_FILTER=PASS; BATCH_SEARCH=PASS; PARENT_RETRY=PASS; SHANGHAI_TIME=PASS');
 })().catch(e=>{console.error(e);process.exitCode=1});

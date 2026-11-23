@@ -94,6 +94,9 @@ def handle_post(handler,path):
     elif path == '/api/v1/transfer/items/bulk-publish':
         from bulk_publish import execute
         result = execute(service,body)
+    elif match := re.fullmatch(r'/api/v1/transfer/items/([a-f0-9]+)/retry-trigger',path):
+        from listing_retry import manual
+        result = manual(service,match[1],body)
     elif path == '/api/v1/transfer/items/bulk-cancel':
         from bulk_publish import cancel_items
         result = cancel_items(service,body)

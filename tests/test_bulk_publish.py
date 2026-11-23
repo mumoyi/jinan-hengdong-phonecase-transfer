@@ -58,8 +58,8 @@ class BulkPublishTests(unittest.TestCase):
         self.s.report_result(claim['runId'],claim['runToken'],{'status':'success'})
         with self.assertRaises(APIError): self.s.links.products(claim['runId'],claim['runToken'])
         self.assertEqual(self.s.transfer.state()['assistant']['runId'],new['runId'])
-        self.complete(new); two = self.s.claim('p4'); self.assertEqual(two['productIds'],[second['id']])
-        self.complete(two); self.assertEqual(self.s.claim('p4')['productIds'],[other['id']])
+        self.complete(new,True); two = self.s.claim('p4'); self.assertEqual(two['productIds'],[second['id']])
+        self.complete(two,True); self.assertEqual(self.s.claim('p4')['productIds'],[other['id']])
         self.assertEqual(self.s.links.get(old['id'])['state'],'cancelled')
 
     def test_every_non_success_state_manual_prices_and_settings(self):
@@ -139,10 +139,10 @@ class BulkPublishTests(unittest.TestCase):
         with patch.object(self.s,'_publish_signal',side_effect=PermissionError('test signal locked')):
             r=bulk.execute(self.s.transfer,body)
         self.assertEqual(r['items'][0]['status'],'signal_failed');self.assertIn('test signal locked',r['items'][0]['error'])
-        self.assertEqual(self.h.h.count('runs'),0)
+        self.assertEqual(self.h.h.count('runs'),1)
         restart=Scheduler(self.h.h.root);restart.media.kick=lambda:None;restart.cloud_imports.kick=lambda:None
         try:
-            restart.advance_queue();self.assertIn('runId',restart.claim('p4'))
+            restart.advance_queue(now_local()+timedelta(seconds=11));self.assertIn('runId',restart.claim('p4'))
             self.assertEqual(bulk.execute(restart.transfer,body),r)
         finally:restart.stop_dispatch()
 
@@ -224,7 +224,7 @@ class BulkPublishTests(unittest.TestCase):
         self.assertEqual(r['items'][0]['status'],'collecting');self.assertIsNone(self.s.transfer.state()['assistant']['runId'])
         self.h.h.result=test_desktop.sample('new');self.s.cloud_imports.poll_one()
         claim=self.s.claim('p4');self.assertNotEqual(claim['productIds'],[other['id']])
-        self.complete(claim);self.assertEqual(self.s.claim('p4')['productIds'],[other['id']])
+        self.complete(claim,True);self.assertEqual(self.s.claim('p4')['productIds'],[other['id']])
 
 
 if __name__=='__main__':unittest.main()

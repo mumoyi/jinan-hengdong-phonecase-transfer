@@ -330,8 +330,9 @@ class DesktopTests(unittest.TestCase):
         self.s._check_timeout(now_local()+timedelta(hours=1))
         self.assertEqual(self.s.links.get(pid)['state'],'pending_verification')
         with self.assertRaises(APIError): self.s.transfer.retry(item['id'])
-        with self.assertRaises(APIError): self.s.links.resolve(pid,{'verifiedAbsent':True})
-        self.s.confirm_exited(claim['runId'])
+        self.assertIsNone(self.s.transfer.state()['assistant']['runId'])
+        with self.s._connection() as c:
+            self.assertEqual(c.execute('SELECT status FROM runs WHERE id=?',(claim['runId'],)).fetchone()[0],'timeout')
         self.s.links.resolve(pid,{'listingId':'found-in-store'})
         self.s.transfer.publish([pid]); self.assertEqual(self.count('runs'),1)
 

@@ -5,6 +5,8 @@ TERMINAL = {'success', 'listing_failed', 'collection_failed', 'cancelled', 'skip
 
 
 def init_schema(c):
+    from listing_retry import init_schema as init_retry_schema
+    init_retry_schema(c)
     c.executescript('''
       CREATE TABLE IF NOT EXISTS listing_batches(
         id INTEGER PRIMARY KEY, owner TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -69,6 +71,10 @@ def create(c, sequence, owner, changes, results, parent=None, historical=False):
                   (sequence,iid,actual,generation,product_id,run_id,title or change.get('title') or (item['url'] if item else iid),
                    change.get('mode','keep'),status,message,int(status in TERMINAL),position))
 
+    if not historical:
+        from listing_retry import register
+        register(c,sequence)
+
 
 def bind_run(c, run_id, product_batch):
     row = c.execute("""SELECT p.id,p.document,i.id AS item_id,i.owner,i.generation FROM link_products p
@@ -111,6 +117,10 @@ def sync(c):
                 if status=='skipped': message='此前已成功，跳过'
             elif run and run['status'] in ('waiting_claim','running','timeout_waiting_exit'):
                 status={'waiting_claim':'waiting_claim','running':'running','timeout_waiting_exit':'timeout'}[run['status']]
+            elif run and json.loads(run['result_json'] or '{}').get('triggerFailure'):
+                status,message='signal_failed',json.loads(run['result_json'])['message']
+            elif run and run['status']=='timeout':
+                status='verification' if p and p['state']=='pending_verification' else 'timeout'
             elif intent and intent['status']=='ended': status='cancelled'
             elif item['status'] in ('error','source_failed'): status,message='collection_failed',item['message']
             elif media and media['state']=='restoring': status,message='restoring',media['message']
@@ -120,8 +130,10 @@ def sync(c):
                 status={'failed':'listing_failed','cancelled':'cancelled','pending_verification':'verification',
                         'queued':'queued','claimed':'running','publishing':'running','draft':'queued','confirmed':'queued'}.get(p['state'],'collecting')
             else: status,message='collecting',item['progress_text'] or item['message']
+        from listing_retry import capture
+        status,message,terminal=capture(c,m,status,message,pid)
         c.execute('UPDATE listing_members SET status=?,message=?,product_id=?,title=?,terminal=? WHERE batch_id=? AND item_id=?',
-                  (status,message,pid,title,int(status in TERMINAL),m['batch_id'],m['item_id']))
+                  (status,message,pid,title,int(terminal),m['batch_id'],m['item_id']))
 
 
 def read(service, batch_id=None):
@@ -140,6 +152,7 @@ def read(service, batch_id=None):
                                 'message':m['message'] or {'waiting_claim':'已发出信号，等待影刀领取','queued':'等待前一条完成',
                                     'collecting':'正在采集，准备完成后上架','restoring':'正在恢复图片，完成后上架'}.get(m['status'],''),
                                 'decision':m['decision'],'terminal':bool(m['terminal']),
+                                'attempts':[dict(a) for a in c.execute('SELECT round,run_id,status,message,started_at,finished_at FROM listing_attempts WHERE batch_id=? AND item_id=? ORDER BY round',(row['id'],m['item_id']))],
                                 'recordAvailable':bool(current and not current['deleted']),
                                 'historicalGeneration':bool(current and current['generation']!=m['generation'])})
             batches.append({'id':row['id'],'createdAt':row['created_at'],'parentId':row['parent_id'],

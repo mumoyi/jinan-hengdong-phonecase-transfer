@@ -38,6 +38,7 @@ HEARTBEAT_TIMEOUT_SECONDS = 600
 HANDOFF_DELAY_SECONDS = 10
 SIGNAL_RETRY_SECONDS = 30
 MAX_SIGNAL_RETRIES = 3
+CLAIM_TIMEOUT_SECONDS = 120
 
 APPS = [{"id": "p4", "name": "手机壳搬货"}]
 APP_IDS = [app["id"] for app in APPS]
@@ -323,6 +324,8 @@ class Scheduler:
             cleanup_signals(self)
             with self._transaction() as connection:
                 resume_pending(self,connection,owner)
+                from listing_retry import advance
+                advance(self,connection,owner)
             with self._connection() as connection:
                 active = connection.execute("SELECT active_run_id FROM service_state WHERE id = 1").fetchone()["active_run_id"]
                 if active:
@@ -387,9 +390,9 @@ class Scheduler:
                             connection.execute("UPDATE batch_apps SET status = 'waiting' WHERE batch_id = ? AND app_id = ?", (batch_id, next_app["app_id"]))
                             connection.execute("UPDATE service_state SET active_run_id = ?, next_dispatch_at = NULL WHERE id = 1", (run_id,))
                             self._log(connection, f"已通过重命名发布 {next_app['app_id']} 文件触发信号", scope=batch_id, data={"runId": run_id, "signal": str(signal_path)})
-                        except Exception:
-                            signal_path.unlink(missing_ok=True)
-                            raise
+                        except OSError as exc:
+                            from listing_retry import signal_failed
+                            signal_failed(self,connection,run_id,batch_id,next_app['app_id'],token,trigger_name,at,exc)
                         return
                     unfinished = connection.execute("SELECT COUNT(*) AS n FROM batch_apps WHERE batch_id = ? AND status NOT IN ('success', 'partial_failed', 'skipped', 'timeout')", (batch_id,)).fetchone()["n"]
                     if unfinished:
@@ -569,16 +572,23 @@ class Scheduler:
                     raise APIError(409, "任务状态已变化，请刷新记录")
             elif not run or run["status"] != "waiting_claim" or run["signal_retries"] >= MAX_SIGNAL_RETRIES:
                 return
+            if not manual_run_id and (at-datetime.fromisoformat(run['created_at'])).total_seconds() >= CLAIM_TIMEOUT_SECONDS:
+                return
             last = datetime.fromisoformat(run["last_signal_at"] or run["created_at"])
             if not force and (at - last).total_seconds() < SIGNAL_RETRY_SECONDS:
                 return
             folder = Path(self.settings()["triggerDirectories"][run["app_id"]])
             name = f"{at.strftime('%Y%m%dT%H%M%S')}_{run['batch_id']}_{run['app_id']}_{uuid.uuid4().hex[:8]}.signal"
             previous = folder / run["trigger_file"]
-            if previous.exists():
-                self._rename_signal(previous, folder / name)
-            else:
-                self._publish_signal(folder / name, self.stop_event, self._signal_lock)
+            try:
+                if previous.exists():
+                    self._rename_signal(previous, folder / name)
+                else:
+                    self._publish_signal(folder / name, self.stop_event, self._signal_lock)
+            except OSError as exc:
+                from listing_retry import signal_failed
+                signal_failed(self,connection,run['id'],run['batch_id'],run['app_id'],run['run_token'],name,at,exc)
+                return
             retries = 0 if manual_run_id else run["signal_retries"] + 1
             connection.execute("UPDATE runs SET trigger_file = ?, last_signal_at = ?, signal_retries = ?,status='waiting_claim' WHERE id = ?", (name, at.isoformat(timespec="seconds"), retries, run["id"]))
             if manual_run_id:
@@ -590,36 +600,14 @@ class Scheduler:
                 self._log(connection, f"{run['app_id']} 已达到自动重发上限；若仍未领取，请检查影刀触发器和运行状态", scope=run["batch_id"], level="warning")
 
     def _check_timeout(self, at: datetime) -> None:
-        settings = self.settings()
-        with self._connection() as connection:
-            active_id = connection.execute("SELECT active_run_id FROM service_state WHERE id = 1").fetchone()["active_run_id"]
-            run = connection.execute("SELECT * FROM runs WHERE id = ?", (active_id,)).fetchone() if active_id else None
-        if not run:
-            return
-        last = run["last_heartbeat_at"] or run["last_signal_at"] or run["created_at"]
-        try:
-            last_time = datetime.fromisoformat(last)
-        except ValueError:
-            last_time = at
-        if (at - last_time).total_seconds() < HEARTBEAT_TIMEOUT_SECONDS:
-            return
-        transitioned = run["status"] != "timeout_waiting_exit"
-        with self._transaction() as connection:
-            current = connection.execute("SELECT status FROM runs WHERE id = ?", (run["id"],)).fetchone()
-            if not current or current["status"] in ("success", "partial_failed", "skipped", "timeout", "cancelled"):
-                return
-            if transitioned:
-                connection.execute("UPDATE runs SET status = 'timeout_waiting_exit' WHERE id = ?", (run["id"],))
-                connection.execute("UPDATE link_products SET state='pending_verification',message='发布回报中断，请核实店铺' WHERE batch_id=? AND state='publishing'", (run["batch_id"],))
-                connection.execute("UPDATE batch_apps SET status = 'timeout_waiting_exit' WHERE batch_id = ? AND app_id = ?", (run["batch_id"], run["app_id"]))
-                self._log(connection, f"{run['app_id']} 达到 {HEARTBEAT_TIMEOUT_SECONDS} 秒没有心跳；等待确认应用退出", scope=run["batch_id"], level="warning", data={"runId": run["id"]})
-        process_names = settings["activeProcessNames"]
-        if not process_names:
-            return
-        active_names = self._active_processes(process_names)
-        if active_names is None or active_names:
-            return
-        self._finish_timeout(run["id"], "配置的影刀/浏览器进程均未运行")
+        with self._lock, self._connection() as c:
+            run=c.execute("SELECT r.* FROM runs r JOIN service_state s ON s.active_run_id=r.id WHERE s.id=1").fetchone()
+            if not run or run['status'] not in ('waiting_claim','running','timeout_waiting_exit'):return
+            last=(run['last_heartbeat_at'] or run['claimed_at']) if run['claimed_at'] else run['created_at']
+            limit=HEARTBEAT_TIMEOUT_SECONDS if run['claimed_at'] else CLAIM_TIMEOUT_SECONDS
+            if (at-datetime.fromisoformat(last)).total_seconds()<limit:return
+            reason='连续 10 分钟未收到心跳' if run['claimed_at'] else '发出信号满 120 秒仍未领取'
+            self._finish_timeout(run['id'],reason,at)
 
     @staticmethod
     def _active_processes(names: list[str]) -> list[str] | None:
@@ -636,25 +624,34 @@ class Scheduler:
             return None
 
     def confirm_exited(self, run_id: str) -> dict[str, Any]:
-        result = self._finish_timeout(run_id, "用户确认当前应用已退出")
+        with self._lock, self._connection() as c:
+            run=c.execute('SELECT status FROM runs WHERE id=?',(run_id,)).fetchone()
+            if run and run['status'] in ('waiting_claim','running'):
+                raise APIError(409, "任务尚未超时，请先取消运行")
+            result = self._finish_timeout(run_id, "用户确认当前应用已退出")
         if not result.get("duplicate"):
             self.advance_queue()
         return result
 
-    def _finish_timeout(self, run_id: str, reason: str) -> dict[str, Any]:
+    def _finish_timeout(self, run_id: str, reason: str, at: datetime | None = None) -> dict[str, Any]:
+        at=at or now_local()
         with self._transaction() as connection:
             run = connection.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not run:
                 raise APIError(404, "运行任务不存在")
             if run["status"] in ("success", "partial_failed", "skipped", "timeout", "cancelled"):
                 return {"accepted": True, "duplicate": True, "status": run["status"]}
-            if run["status"] != "timeout_waiting_exit":
-                raise APIError(409, "任务尚未进入超时待确认状态")
+            if run["status"] not in ("waiting_claim", "running", "timeout_waiting_exit"):
+                raise APIError(409, "任务未处于有效运行状态")
             result = {"status": "timeout", "reason": reason, "failedProducts": [], "unprocessedProducts": [], "processedProducts": []}
             self.links.finish_run(connection, run, result)
+            connection.execute("UPDATE link_products SET message=? WHERE run_id=? AND state='failed'",(reason,run_id))
             connection.execute("UPDATE runs SET status = 'timeout', result_json = ?, finished_at = ? WHERE id = ?", (json_dump(result), timestamp(), run_id))
             connection.execute("UPDATE batch_apps SET status = 'timeout', result_json = ? WHERE batch_id = ? AND app_id = ?", (json_dump(result), run["batch_id"], run["app_id"]))
             connection.execute("UPDATE service_state SET active_run_id = NULL WHERE id = 1 AND active_run_id = ?", (run_id,))
+            connection.execute("UPDATE service_state SET next_dispatch_at=? WHERE id=1",((at+timedelta(seconds=HANDOFF_DELAY_SECONDS)).isoformat(),))
+            path=Path(self.settings()['triggerDirectories'][run['app_id']])/run['trigger_file']
+            connection.execute('INSERT OR IGNORE INTO bulk_signal_cleanup VALUES(?)',(str(path),))
             self._log(connection, f"{run['app_id']} 已标记超时并释放运行锁：{reason}", scope=run["batch_id"], level="warning")
         return {"accepted": True, "status": "timeout"}
 

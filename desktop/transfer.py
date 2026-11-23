@@ -424,6 +424,10 @@ class Transfers:
             if item.get('mediaState')=='restoring':
                 item.update(progressText='恢复图片',resetModes=[],canDelete=False,canTrigger=False)
             item['resetRunId'] = active['id'] if product and active and active['batch_id']==product['batch_id'] else None
+            from listing_retry import capability
+            with self.scheduler._connection() as c:item.update(capability(c,item,product))
+            if item.get('waitingRetry'):item['progressText']='等待整批第一轮结束后补试'
+            elif item.get('listingRound')==2:item['progressText']+='（补试轮）'
             from bulk_publish import record_status
             item['recordStatus'] = record_status(item,active)
             from bulk_publish import cancel_capability, resolve

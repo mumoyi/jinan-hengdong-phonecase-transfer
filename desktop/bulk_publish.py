@@ -78,6 +78,8 @@ def preview(service, payload):
 
 def end_batch(s, c, product):
     from main import timestamp
+    from listing_retry import cancel
+    cancel(c,product['id'])
     bid = product['batch_id']
     for run in c.execute("SELECT * FROM runs WHERE batch_id=? AND status IN ('waiting_claim','running','timeout_waiting_exit')",(bid,)).fetchall():
         c.execute("UPDATE runs SET status='cancelled',finished_at=? WHERE id=?",(timestamp(),run['id']))
@@ -98,7 +100,10 @@ def cleanup_signals(s):
     # Persist paths before unlinking so a crash cannot leave a registered old signal behind.
     with s._transaction() as c:
         for row in c.execute('SELECT path FROM bulk_signal_cleanup').fetchall():
-            Path(row['path']).unlink(missing_ok=True)
+            try:
+                Path(row['path']).unlink(missing_ok=True)
+            except OSError:
+                continue
             c.execute('DELETE FROM bulk_signal_cleanup WHERE path=?',(row['path'],))
 
 
@@ -248,6 +253,9 @@ def finalize(service, sequence):
         result = json.loads(row['response'])
         for r in result['items']:
             if r['status']=='queued':
+                failure=c.execute("SELECT message FROM listing_attempts WHERE batch_id=? AND item_id=? AND status='signal_failed' ORDER BY round DESC LIMIT 1",(sequence,r['itemId'])).fetchone()
+                if failure:
+                    r.update(status='signal_failed',error=failure['message'],message=failure['message']);continue
                 run = c.execute("""SELECT r.* FROM runs r JOIN service_state a ON a.active_run_id=r.id
                     JOIN link_products p ON p.batch_id=r.batch_id JOIN transfer_items i ON i.product_id=p.id WHERE i.id=?""",(r['actualItemId'],)).fetchone()
                 if run:
@@ -267,6 +275,8 @@ def finalize(service, sequence):
 def record_status(item, active=None):
     if item['status']=='duplicate': return 'duplicate'
     if item.get('productState')=='success': return 'success'
+    if item.get('waitingRetry'): return 'waiting_retry'
+    if item.get('timedOut'): return 'timeout'
     if item.get('canCancel') and active:
         return {'waiting_claim':'waiting_claim','running':'running','timeout_waiting_exit':'timeout'}.get(active['status'],'running')
     if item.get('mediaState')=='restoring': return 'restoring'
