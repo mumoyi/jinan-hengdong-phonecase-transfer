@@ -12,6 +12,7 @@ root=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(root/'desktop'),str(root/'tests')]
 from desktop_launcher import stop_service
 from test_listing_settings import ListingSettingsTests
+from test_video_materials import mp4
 
 parser=argparse.ArgumentParser();parser.add_argument('exe',type=Path);args=parser.parse_args()
 base='http://127.0.0.1:18720'
@@ -37,7 +38,7 @@ def launch(data, check):
             except OSError:pass
             time.sleep(.25)
         else:raise AssertionError('packaged startup timeout')
-        assert health['version']=='1.0.21'
+        assert health['version']=='1.0.22'
         check()
     finally:
         stop_service(data,confirm=lambda *a,**kw:True,notify=lambda *a,**kw:None)
@@ -48,12 +49,20 @@ def launch(data, check):
 def empty():
     state=api('state')
     assert not state['account']['authorized'] and not state['items'] and not state['autoShutdown']['enabled']
-    print('PACKAGED_EMPTY_START=PASS; VERSION=1.0.21',flush=True)
+    print('PACKAGED_EMPTY_START=PASS; VERSION=1.0.22',flush=True)
 
 
 with tempfile.TemporaryDirectory(prefix='phonecase-empty-') as folder:launch(Path(folder),empty)
 fixture=ListingSettingsTests();fixture.setUp()
 try:
+    original=fixture.s.cloud_imports.request
+    def transport(path,payload=None,**kwargs):
+        if kwargs.get('destination'):Path(kwargs['destination']).write_bytes(mp4());return
+        result=original(path,payload,**kwargs)
+        if path.endswith('/result') and isinstance(result,dict):
+            result['video']=[{'index':0,'image_url':'/open/v1/tasks/1/images/video/0'}]
+        return result
+    fixture.s.cloud_imports.request=transport
     p=fixture.product('first');q=fixture.product('second');published=fixture.product('already-success')
     fixture.set_state(published,'success')
     with fixture.s._transaction() as c:
@@ -75,6 +84,8 @@ try:
         worker=request(endpoint+'/products',token)['products'][0]
         detail=api('products/'+worker['id'])['document']
         assert detail['skuRows']==worker['skuRows'] and detail['priceGroups']==worker['priceGroups']
+        assert detail['resolved']['videos']==worker['resolved']['videos']
+        assert Path(worker['resolved']['videos'][0]).read_bytes()==mp4()
         request(endpoint+'/error',{**token,'stage':'隔离验收','product':'fixture','message':'定位测试'})
         error=api('errors')['events'][0];assert error['itemId'] in ids
         assert request(endpoint+'/result',{**token,'status':'success'})['status']=='success'
@@ -103,7 +114,7 @@ try:
         request(endpoint+'/result',{**token,'status':'success'})
         assert get()['counts']=={'skipped':1,'success':1,'listing_failed':1}
         assert api('state')['assistant']['runId']!=claim['runId']
-        print('PACKAGED_SUPPLEMENTAL_PASS=PASS; PACKAGED_BATCH_HISTORY=PASS; RUN_SUCCESS_COMPATIBILITY=PASS; SERIAL_DISPATCH=PASS; ERROR_LINK=PASS; RETRY_PARENT=PASS; OLD_RESULT_ISOLATION=PASS; WORKER_CONTRACT=PASS; REAL_STORE_PUBLICATION=NOT_RUN',flush=True)
+        print('PACKAGED_VIDEO_PATHS=PASS; PACKAGED_SUPPLEMENTAL_PASS=PASS; PACKAGED_BATCH_HISTORY=PASS; RUN_SUCCESS_COMPATIBILITY=PASS; SERIAL_DISPATCH=PASS; ERROR_LINK=PASS; RETRY_PARENT=PASS; OLD_RESULT_ISOLATION=PASS; WORKER_CONTRACT=PASS; REAL_STORE_PUBLICATION=NOT_RUN',flush=True)
 
     launch(fixture.h.root,check)
 finally:fixture.tearDown()

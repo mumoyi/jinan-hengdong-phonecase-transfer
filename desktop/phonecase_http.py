@@ -61,7 +61,7 @@ def handle_get(handler, parsed):
         else:
             image_id = parse_qs(parsed.query).get("id",[""])[0]
             material = next((m for m in row["document"]["materials"] if m["id"]==image_id),None)
-            if not material:
+            if not material or material['kind']=='video':
                 raise service.Error(404,"图片不存在")
             root = handler.scheduler.links.root(row["batch_id"]).resolve()
             image = (root/material["relativePath"]).resolve()

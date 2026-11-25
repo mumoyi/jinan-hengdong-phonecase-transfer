@@ -77,11 +77,12 @@ class MediaStore:
             for item in items:
                 if item['owner']!=doc.get('ownerId') or item.get('cloud_task')!=raw.get('task_id') or not raw.get('task_id'):continue
                 key=item.get('collection_key') or item['id']
-                for kind,group in [('main','main'),('detail','detail'),('sku','skus')]:
+                for kind,group in [('main','main'),('detail','detail'),('sku','skus'),('video','video')]:
                     for m in raw.get(group,[]) or []:
                         url=m.get('image_url','');index=m.get('index')
                         if not url or type(index) is not int:continue
-                        path=Path(self.config()['mediaDirectory'])/'link-cache'/key/f'{kind}-{index}-{hashlib.sha256(url.encode()).hexdigest()[:12]}.jpg'
+                        suffix = '.mp4' if kind == 'video' else '.jpg'
+                        path=Path(self.config()['mediaDirectory'])/'link-cache'/key/f'{kind}-{index}-{hashlib.sha256(url.encode()).hexdigest()[:12]}{suffix}'
                         with self.s._connection() as c:known=c.execute('SELECT 1 FROM media_files WHERE path=?',(str(path),)).fetchone()
                         if path.is_file() and not known:self.register(path,item['owner'],cache_key=key,url=url)
             with self.s._connection() as c:
@@ -348,7 +349,9 @@ class MediaStore:
         for m in doc['materials']+doc.get('auxiliaryMaterials',[]):
             self.check_stop();path=checked_path(str(root/m['relativePath']))
             if not path.is_relative_to(root):raise ValueError('图片路径不属于商品目录')
-            if not path.is_file():
+            if m['kind'] == 'video':
+                self.s.cloud_imports.download_video(m['sourceUrl'],path)
+            elif not path.is_file():
                 raw=self.s.cloud_imports.request(m['sourceUrl'],binary=True)
                 with Image.open(io.BytesIO(raw)) as image:
                     if image.width*image.height>50_000_000:raise ValueError('图片尺寸过大')

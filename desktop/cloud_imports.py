@@ -79,12 +79,12 @@ class CloudImports:
             self.save_config({})
         return {"authorized": False}
 
-    def request(self, path, payload=None, *, authenticated=True, binary=False, retry=True):
+    def request(self, path, payload=None, *, authenticated=True, binary=False, retry=True, destination=None):
         with self.lock:
             url = urljoin(CLOUD_URL + "/", path)
             if urlsplit(url).netloc != urlsplit(CLOUD_URL).netloc or urlsplit(url).scheme != "https":
-                raise ValueError("图片地址不是当前采集服务")
-            headers = {"Accept": "image/*" if binary else "application/json"}
+                raise ValueError("资料地址不是当前采集服务")
+            headers = {"Accept": "video/mp4" if destination else "image/*" if binary else "application/json"}
             value = self.config() if authenticated else {}
             if authenticated:
                 if not value.get("access_token"):
@@ -95,7 +95,19 @@ class CloudImports:
                 body = json.dumps(payload, ensure_ascii=False).encode()
                 headers["Content-Type"] = "application/json"
             try:
-                with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=30) as response:
+                with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=120 if destination else 30) as response:
+                    if destination:
+                        from video_files import MAX_VIDEO_BYTES
+                        size = 0
+                        with Path(destination).open('wb') as output:
+                            while chunk := response.read(1024 * 1024):
+                                if self.scheduler.stop_event.is_set():
+                                    raise ValueError('服务正在退出，视频下载稍后继续')
+                                size += len(chunk)
+                                if size > MAX_VIDEO_BYTES:
+                                    raise ValueError('视频超过 512 MB，请联系维护人员')
+                                output.write(chunk)
+                        return None
                     limit = 30_000_000 if binary else 8_000_000
                     raw = response.read(limit + 1)
                     if len(raw) > limit:
@@ -110,7 +122,7 @@ class CloudImports:
                         if refresh_error.status in (400, 401, 403):
                             self.save_config({"user": value.get("user", {}), "message": "登录已失效，请重新登录"})
                         raise
-                    return self.request(path, payload, binary=binary, retry=False)
+                    return self.request(path, payload, binary=binary, retry=False, destination=destination)
                 try:
                     error = json.loads(exc.read(8000))
                     message = error.get("detail") or error.get("error_description") or error.get("error")
@@ -253,4 +265,36 @@ class CloudImports:
                 self.scheduler.media.register(path,self.account_id(),cache_key=cache_key or job_id,url=url)
                 materials.append({"kind": kind, "index": index, "path": str(path), "name": row.get("name", ""), 'sourceUrl':url})
                 self.update(job_id, progress_text=f"下载图片（{len(materials)}/{total}）")
+        videos = result.get('video') or []
+        for number, row in enumerate(videos):
+            self.update(job_id, progress_text=f'下载视频（{number}/{len(videos)}）')
+            index, url = row['index'], row['image_url']
+            if type(index) is not int or index < 0 or not isinstance(url,str) or not url:
+                raise ValueError('视频编号或下载地址格式错误')
+            path = cache / f'video-{index}-{hashlib.sha256(url.encode()).hexdigest()[:12]}.mp4'
+            self.download_video(url, path)
+            self.scheduler.media.register(path,self.account_id(),cache_key=cache_key or job_id,url=url)
+            materials.append({'kind':'video','index':index,'path':str(path),'sourceUrl':url})
+            self.update(job_id, progress_text=f'视频下载完成（{number+1}/{len(videos)}）')
         return materials
+
+    def download_video(self, url, path):
+        from video_files import validate_video
+        if path.is_file():
+            try:
+                validate_video(path)
+                return
+            except ValueError:
+                pass
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix('.part')
+        try:
+            self.request(url, binary=True, destination=temporary)
+            validate_video(temporary)
+            temporary.replace(path)
+        except CloudError:
+            raise
+        except (OSError,ValueError) as exc:
+            raise ValueError('视频下载失败：'+str(exc)) from exc
+        finally:
+            temporary.unlink(missing_ok=True)

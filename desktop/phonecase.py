@@ -121,6 +121,7 @@ def prepare(document, material_root: Path):
                   for field in template.get("fields", [])
                   if values.get(field["id"]) not in (None, "", [])]
     groups = {"main": [], "detail": [], "sku": []}
+    videos = []
     paths = {}
     for material in doc.get("materials", []):
         path = (material_root / material["relativePath"]).resolve()
@@ -130,6 +131,8 @@ def prepare(document, material_root: Path):
         paths[material["id"]] = str(path)
         if material["kind"] in groups:
             groups[material["kind"]].append(str(path))
+        elif material['kind'] == 'video':
+            videos.append(str(path))
     dims = {dim["id"]: dim for dim in source.get("dimensions", [])}
     mapping = target.get("dimensionMap", {})
     pricing = doc.get("pricing", {})
@@ -158,7 +161,7 @@ def prepare(document, material_root: Path):
     if source.get('sourcePlatform') == 'tmall':
         used_images = {r['imagePath'] for r in rows if r.get('imagePath')}
         groups['sku'] = [path for path in groups['sku'] if path in used_images]
-    doc["resolved"] = {"attributes": attributes, "variants": rows, "images": groups,
+    doc["resolved"] = {"attributes": attributes, "variants": rows, "images": groups, "videos": videos,
                        "categoryId": template.get("categoryId", ""), "categoryName": template.get("categoryName", "手机壳"),
                        "templateVersion": digest(template)}
     return doc, []
@@ -191,6 +194,7 @@ class LinkProducts:
             result["document"] = json.loads(result["document"])
             if result["state"] == "draft":
                 result["document"] = apply_attributes(result["document"])
+                result["document"], _ = prepare(result["document"], self.root(result['batch_id']))
             return result
 
     def root(self, batch_id):
@@ -219,6 +223,7 @@ class LinkProducts:
             for name in ("页面展示主图", "1比1主图", "详情图", "SKU图", "白底图", "材质卖点图"):
                 (folder / name).mkdir(exist_ok=True)
             (folder / "标题.txt").write_text(source.get("title") or "", encoding="utf-8-sig")
+            from media_store import file_hash
             entries, auxiliary = [], []
             import shutil
             if not any(item['kind'] == 'detail' for item in materials):
@@ -229,6 +234,9 @@ class LinkProducts:
                     destination = folder / "页面展示主图" / f"页面展示主图 ({number}).jpg"
                 elif item['kind'] == 'detail':
                     destination = folder / "详情图" / f"详情页_{number:02d}.jpg"
+                elif item['kind'] == 'video':
+                    destination = folder / '主图视频' / f'主图视频_{number:02d}.mp4'
+                    destination.parent.mkdir(exist_ok=True)
                 else:
                     destination = folder / "SKU图" / f"SKU-{style_code}-{number:02d}-{filename_text(item.get('name'))}.jpg"
                 shutil.copyfile(item["path"], destination)
@@ -239,7 +247,7 @@ class LinkProducts:
                                       'sourceUrl':item.get('sourceUrl',''),'sha256':hashlib.sha256(extra.read_bytes()).hexdigest()})
                 entries.append({"id": f"{item['kind']}:{item['index']}", "kind": item["kind"],
                     "relativePath": destination.relative_to(root).as_posix(),
-                    "sha256": hashlib.sha256(destination.read_bytes()).hexdigest(), 'sourceUrl':item.get('sourceUrl','')})
+                    "sha256": file_hash(destination), 'sourceUrl':item.get('sourceUrl','')})
             document = {"originalSource": copy.deepcopy(source), "source": source, "title": source.get("title", ""), "materials": entries,
                 "template": {}, "pricing": {"multiplier": "1", "adjustment": "0"},
                 "target": {"shopId": "", "shippingTemplate": "", "stock": 1, "attributes": {}, "dimensionMap": {}}}
