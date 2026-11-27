@@ -222,7 +222,9 @@ class LinkProducts:
             folder.mkdir(parents=True)
             for name in ("页面展示主图", "1比1主图", "详情图", "SKU图", "白底图", "材质卖点图"):
                 (folder / name).mkdir(exist_ok=True)
-            (folder / "标题.txt").write_text(source.get("title") or "", encoding="utf-8-sig")
+            title_processing = (settings or {}).get('titleProcessing')
+            listing_title = title_processing['title'] if title_processing else source.get('title') or ''
+            (folder / "标题.txt").write_text(listing_title, encoding="utf-8-sig")
             from media_store import file_hash
             entries, auxiliary = [], []
             import shutil
@@ -252,6 +254,8 @@ class LinkProducts:
                 "template": {}, "pricing": {"multiplier": "1", "adjustment": "0"},
                 "target": {"shopId": "", "shippingTemplate": "", "stock": 1, "attributes": {}, "dimensionMap": {}}}
             document.update(styleCode=style_code, materialDir=str(folder.resolve()), auxiliaryMaterials=auxiliary)
+            if title_processing:
+                document.update(title=listing_title, titleProcessing=copy.deepcopy(title_processing))
             if settings:
                 document.update(ownerId=settings["owner"], transferItemId=settings["id"])
                 for field, default in (('listingBrand',''), ('listingManufacturer',''), ('sortModelsDescending',False), ('pricingRuleVersion','legacy'), ('tmallDefaultPrice',None), ('tmallExcludedKeywords',[])):
@@ -282,7 +286,7 @@ class LinkProducts:
             raise self.Error(409, "商品已进入执行队列，资料已冻结")
         # The downloaded media inventory is owned by the service.
         document["materials"] = row["document"]["materials"]
-        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials", "manualPrices", "tmallDefaultPrice", "tmallExcludedKeywords", "selectedSpecValues", "initialListingSettings"):
+        for key in ("styleCode", "materialDir", "listingBrand", "listingManufacturer", "sortModelsDescending", "pricingRuleVersion", "auxiliaryMaterials", "manualPrices", "tmallDefaultPrice", "tmallExcludedKeywords", "selectedSpecValues", "initialListingSettings", "titleProcessing"):
             if key in row["document"]:
                 document[key] = row["document"][key]
             else:

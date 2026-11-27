@@ -57,6 +57,8 @@ class DesktopTests(unittest.TestCase):
 
     def mock_transport(self):
         def request(path, payload=None, **kwargs):
+            if path == '/open/v1/title/shorten':
+                return {'title':payload['title'], 'truncated':False, 'model_used':False}
             if kwargs.get('binary'):
                 data=io.BytesIO(); Image.new('RGB',(8,8),'blue').save(data,'PNG'); return data.getvalue()
             if path == '/open/v1/tasks':

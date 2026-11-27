@@ -33,6 +33,10 @@ class CloudImports:
         self.worker_lock = threading.Lock()
         with scheduler._connection() as c:
             c.execute("CREATE TABLE IF NOT EXISTS desktop_account(id INTEGER PRIMARY KEY CHECK(id=1), protected TEXT NOT NULL)")
+            c.execute('''CREATE TABLE IF NOT EXISTS collection_titles(
+                owner TEXT NOT NULL, item_id TEXT NOT NULL, generation INTEGER NOT NULL,
+                fingerprint TEXT NOT NULL, result TEXT NOT NULL,
+                PRIMARY KEY(owner,item_id,generation))''')
             c.commit()
 
     def config(self):
@@ -95,7 +99,8 @@ class CloudImports:
                 body = json.dumps(payload, ensure_ascii=False).encode()
                 headers["Content-Type"] = "application/json"
             try:
-                with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=120 if destination else 30) as response:
+                timeout = 120 if destination else 90 if urlsplit(url).path == '/open/v1/title/shorten' else 30
+                with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=timeout) as response:
                     if destination:
                         from video_files import MAX_VIDEO_BYTES
                         size = 0
@@ -189,6 +194,8 @@ class CloudImports:
                     from link_input import platform_of
                     result.setdefault('platform', platform_of(job['url']))
                     source = convert_result(result, job['tmallExcludedKeywords'])
+                    progress(progress_text='处理上架标题')
+                    job['titleProcessing'] = self.process_title(job, source.get('title') or '')
                     materials = self.download_images(job["id"], result, job.get("collection_key") or job["id"])
                     progress(status="preparing", progress_text="整理商品资料")
                     source_key = owner + ':' + source['sourcePlatform'] + ':' + str(source.get("sourceProductId") or f"task-{job['cloud_task']}")
@@ -215,6 +222,28 @@ class CloudImports:
                 self.update(job["id"], status=job["status"] if auth else ("error" if attempts >= 5 else job["status"]),
                             attempts=0 if auth else attempts, next_poll=time.time()+min(60, 5*2**min(attempts,4)),
                             message=str(exc)[:500])
+
+    def process_title(self, job, original):
+        from title_processing import MAX_TITLE_LENGTH, processed_title
+        if not original.strip():
+            return None
+        fingerprint = hashlib.sha256(json.dumps([job['cloud_task'],original],ensure_ascii=False).encode()).hexdigest()
+        key = (job['owner'],job['id'],job['generation'])
+        with self.scheduler._connection() as c:
+            cached = c.execute('SELECT fingerprint,result FROM collection_titles WHERE owner=? AND item_id=? AND generation=?',key).fetchone()
+        if cached and cached['fingerprint'] == fingerprint:
+            return processed_title(original,json.loads(cached['result']))
+        try:
+            response = self.request('/open/v1/title/shorten', {'title':original.strip()[:500], 'max_len':MAX_TITLE_LENGTH})
+        except CloudError as exc:
+            raise CloudError(exc.status,'标题处理失败：'+str(exc)) from exc
+        except OSError as exc:
+            raise ValueError('标题处理失败：'+str(exc)) from exc
+        result = processed_title(original,response)
+        with self.scheduler._transaction() as c:
+            c.execute('INSERT OR REPLACE INTO collection_titles VALUES(?,?,?,?,?)',
+                      (*key,fingerprint,json.dumps(result,ensure_ascii=False)))
+        return result
 
     def sync_previous_log(self, owner):
         # Older completed records have no cached log yet. Read without changing their outcome.

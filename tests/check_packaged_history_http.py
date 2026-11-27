@@ -38,7 +38,7 @@ def launch(data, check):
             except OSError:pass
             time.sleep(.25)
         else:raise AssertionError('packaged startup timeout')
-        assert health['version']=='1.0.22'
+        assert health['version']=='1.0.23'
         check()
     finally:
         stop_service(data,confirm=lambda *a,**kw:True,notify=lambda *a,**kw:None)
@@ -49,7 +49,7 @@ def launch(data, check):
 def empty():
     state=api('state')
     assert not state['account']['authorized'] and not state['items'] and not state['autoShutdown']['enabled']
-    print('PACKAGED_EMPTY_START=PASS; VERSION=1.0.22',flush=True)
+    print('PACKAGED_EMPTY_START=PASS; VERSION=1.0.23',flush=True)
 
 
 with tempfile.TemporaryDirectory(prefix='phonecase-empty-') as folder:launch(Path(folder),empty)
@@ -57,9 +57,11 @@ fixture=ListingSettingsTests();fixture.setUp()
 try:
     original=fixture.s.cloud_imports.request
     def transport(path,payload=None,**kwargs):
+        if path=='/open/v1/title/shorten':return {'title':'适用苹果手机保护壳','model_used':True,'truncated':False}
         if kwargs.get('destination'):Path(kwargs['destination']).write_bytes(mp4());return
         result=original(path,payload,**kwargs)
         if path.endswith('/result') and isinstance(result,dict):
+            result['title']='适用苹果手机保护壳防摔轻薄透明外观简约款' * 4
             result['video']=[{'index':0,'image_url':'/open/v1/tasks/1/images/video/0'}]
         return result
     fixture.s.cloud_imports.request=transport
@@ -83,6 +85,10 @@ try:
         token={'runToken':claim['runToken']};endpoint='/api/v1/runs/'+claim['runId']
         worker=request(endpoint+'/products',token)['products'][0]
         detail=api('products/'+worker['id'])['document']
+        assert detail['title']==worker['title']=='适用苹果手机保护壳'
+        assert detail['source']['title']==detail['titleProcessing']['originalTitle']
+        assert len(detail['source']['title'])>60
+        assert (Path(worker['materialDir'])/'标题.txt').read_text(encoding='utf-8-sig')==worker['title']
         assert detail['skuRows']==worker['skuRows'] and detail['priceGroups']==worker['priceGroups']
         assert detail['resolved']['videos']==worker['resolved']['videos']
         assert Path(worker['resolved']['videos'][0]).read_bytes()==mp4()
@@ -114,7 +120,7 @@ try:
         request(endpoint+'/result',{**token,'status':'success'})
         assert get()['counts']=={'skipped':1,'success':1,'listing_failed':1}
         assert api('state')['assistant']['runId']!=claim['runId']
-        print('PACKAGED_VIDEO_PATHS=PASS; PACKAGED_SUPPLEMENTAL_PASS=PASS; PACKAGED_BATCH_HISTORY=PASS; RUN_SUCCESS_COMPATIBILITY=PASS; SERIAL_DISPATCH=PASS; ERROR_LINK=PASS; RETRY_PARENT=PASS; OLD_RESULT_ISOLATION=PASS; WORKER_CONTRACT=PASS; REAL_STORE_PUBLICATION=NOT_RUN',flush=True)
+        print('PACKAGED_PROCESSED_TITLE=PASS; PACKAGED_VIDEO_PATHS=PASS; PACKAGED_SUPPLEMENTAL_PASS=PASS; PACKAGED_BATCH_HISTORY=PASS; RUN_SUCCESS_COMPATIBILITY=PASS; SERIAL_DISPATCH=PASS; ERROR_LINK=PASS; RETRY_PARENT=PASS; OLD_RESULT_ISOLATION=PASS; WORKER_CONTRACT=PASS; REAL_STORE_PUBLICATION=NOT_RUN',flush=True)
 
     launch(fixture.h.root,check)
 finally:fixture.tearDown()
