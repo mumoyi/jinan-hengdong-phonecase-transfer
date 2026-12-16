@@ -40,6 +40,81 @@ class BulkPublishTests(unittest.TestCase):
         self.s.report_result(claim['runId'],claim['runToken'],{'status':'success' if success else 'partial_failed'})
         self.s.advance_queue(now_local()+timedelta(minutes=1))
 
+    def test_success_can_republish_with_frozen_prices_and_old_result_isolated(self):
+        import listing_history
+        p=self.product();self.h.manual(p)
+        first=self.run_bulk([p]);old=self.s.claim('p4');self.complete(old,True)
+        original=self.s.links.get(p['id']);before=self.item(p)
+        collected=len(self.h.h.creates)
+        body=self.request([before['id']]);body['requestId']='republish-success'
+        preview=body['items'][0]
+        self.assertEqual(preview['action'],'publish')
+        result=bulk.execute(self.s.transfer,body)
+        self.assertEqual(result['items'][0]['status'],'signaled')
+        self.assertEqual(result['items'][0]['generation'],before['generation']+1)
+        self.assertEqual(bulk.execute(self.s.transfer,body),result)
+        fresh=self.s.claim('p4')
+        self.assertNotEqual(fresh['runId'],old['runId'])
+        self.assertNotEqual(fresh['runToken'],old['runToken'])
+        updated=self.s.links.get(p['id'])
+        self.assertEqual(updated['document'],original['document'])
+        self.assertFalse(updated['listing_id'])
+        self.assertEqual(len(self.h.h.creates),collected)
+        self.s.report_result(old['runId'],old['runToken'],{'status':'success'})
+        with self.assertRaises(APIError):
+            self.s.links.product_event(old['runId'],old['runToken'],p['id'],
+                {'status':'success','listingId':'old','snapshotHash':original['snapshot_hash']})
+        self.assertEqual(self.s.links.get(p['id'])['state'],'claimed')
+        self.assertEqual(listing_history.read(self.s.transfer,first['batchId'])['counts'],{'success':1})
+        self.assertEqual(self.h.h.count('runs'),2)
+        self.complete(fresh,True)
+        self.assertEqual(listing_history.read(self.s.transfer,result['batchId'])['counts'],{'success':1})
+        self.assertEqual(self.h.h.count('runs'),2,'success must not start an automatic retry')
+
+    def test_multiple_successes_republish_serially_and_resume_after_restart(self):
+        p=self.product();q=self.product('two')
+        self.run_bulk([p,q]);self.complete(self.s.claim('p4'),True);self.complete(self.s.claim('p4'),True)
+        body=self.request([self.item(p)['id'],self.item(q)['id']]);body['requestId']='successes'
+        result=bulk.execute(self.s.transfer,body)
+        self.assertEqual([r['status'] for r in result['items']],['signaled','queued'])
+        restart=Scheduler(self.h.h.root);restart.media.kick=lambda:None;restart.cloud_imports.kick=lambda:None
+        try:
+            self.assertEqual(bulk.execute(restart.transfer,body),result)
+            claim=restart.claim('p4');self.assertEqual(claim['productIds'],[p['id']])
+            restart.report_result(claim['runId'],claim['runToken'],{'status':'success'})
+            restart.advance_queue(now_local()+timedelta(minutes=1))
+            self.assertEqual(restart.claim('p4')['productIds'],[q['id']])
+            self.assertEqual(self.h.h.count('runs'),4)
+        finally:restart.stop_dispatch()
+
+    def test_success_with_cleaned_images_restores_before_republish(self):
+        p=self.product();self.h.manual(p);self.run_bulk([p]);self.complete(self.s.claim('p4'),True)
+        self.s.media.enqueue('1','cleanup',{},'clean-success');self.s.media.run_one()
+        self.assertTrue(self.s.media.missing(self.s.links.get(p['id'])))
+        result=self.run_bulk([p]);self.assertEqual(result['items'][0]['status'],'restoring')
+        self.assertEqual(self.h.h.count('runs'),1)
+        self.s.media.run_one();self.s.advance_queue();claim=self.s.claim('p4')
+        self.assertEqual(claim['productIds'],[p['id']])
+        doc=self.s.links.products(claim['runId'],claim['runToken'])['products'][0]
+        self.assertEqual(doc['skuRows'][0]['salePrice'],'50.00')
+        self.assertEqual(len(self.h.h.creates),1)
+
+    def test_success_republish_double_click_and_alias_only_creates_one_run(self):
+        from concurrent.futures import ThreadPoolExecutor
+        p=self.product();self.run_bulk([p]);self.complete(self.s.claim('p4'),True)
+        alias=self.s.transfer.submit({'links':['https://v.douyin.com/alias/'],'requestId':'alias-success'})['items'][0]
+        with self.s._transaction() as c:
+            c.execute("UPDATE transfer_items SET status='duplicate',product_id=? WHERE id=?",(p['id'],alias['id']))
+        body=self.request([alias['id'],self.item(p)['id']]);body['requestId']='success-double-click'
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _:bulk.execute(self.s.transfer,body),range(2)))
+        self.assertEqual(results[0],results[1])
+        self.assertEqual([r['status'] for r in results[0]['items']],['signaled','duplicate'])
+        self.assertEqual(self.h.h.count('runs'),2)
+        stale=bulk.execute(self.s.transfer,{**body,'requestId':'stale-success-preview'})
+        self.assertTrue(all(r['status']=='failed' for r in stale['items']))
+        self.assertEqual(self.h.h.count('runs'),2)
+
     def test_ends_unselected_timeout_and_emits_new_signal_with_priority(self):
         old = self.product('old',auto=True); claim = self.s.claim('p4')
         other = self.product('other',auto=True); first = self.product('first'); second = self.product('second')
@@ -62,16 +137,17 @@ class BulkPublishTests(unittest.TestCase):
         self.complete(two,True); self.assertEqual(self.s.claim('p4')['productIds'],[other['id']])
         self.assertEqual(self.s.links.get(old['id'])['state'],'cancelled')
 
-    def test_every_non_success_state_manual_prices_and_settings(self):
+    def test_every_state_manual_prices_and_settings(self):
         products = []
         for index,state in enumerate(('draft','confirmed','failed','cancelled','pending_verification','publishing','queued','claimed')):
             p=self.product(str(index)); self.h.set_state(p,state); products.append(p)
         self.h.set_state(products[0],'draft'); self.h.manual(products[0])
         success=self.product('success'); self.h.set_state(success,'success')
-        before=self.s.links.get(success['id']); self.s.transfer.save_defaults({'stock':9})
+        self.s.transfer.save_defaults({'stock':9})
         result=self.run_bulk(products+[success],'current')
-        self.assertEqual([r['status'] for r in result['items']],['signaled']+['queued']*7+['skipped'])
-        self.assertEqual(self.s.links.get(success['id']),before)
+        self.assertEqual([r['status'] for r in result['items']],['signaled']+['queued']*8)
+        self.assertEqual(self.s.links.get(success['id'])['state'],'queued')
+        self.assertEqual(self.s.links.get(success['id'])['document']['target']['stock'],9)
         claim=self.s.claim('p4');doc=self.s.links.products(claim['runId'],claim['runToken'])['products'][0]
         self.assertEqual(doc['skuRows'][0]['salePrice'],'50.00');self.assertEqual(doc['skuRows'][0]['stock'],9)
         self.assertTrue(all(self.s.links.get(p['id'])['document']['target']['stock']==9 for p in products))

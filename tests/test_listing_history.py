@@ -26,7 +26,7 @@ class ListingHistoryTests(unittest.TestCase):
         self.assertEqual(product['state'],'success'); self.assertFalse(product['listing_id'])
         self.assertEqual(self.h.item(p)['recordStatus'],'success')
         self.assertEqual(self.batch(r)['counts'],{'success':1})
-        second=self.h.run_bulk([p]); self.assertEqual(self.batch(second)['counts'],{'skipped':1})
+        second=self.h.run_bulk([p]); self.assertEqual(self.batch(second)['counts'],{'waiting_claim':1})
         self.assertEqual(self.batch(r)['counts'],{'success':1})
 
     def test_explicit_product_failure_or_uncertainty_wins_over_run_success(self):
@@ -40,7 +40,7 @@ class ListingHistoryTests(unittest.TestCase):
             self.assertIn('运行回报成功',product['message'])
             self.assertEqual(self.batch(result)['items'][0]['status'],'waiting_retry' if state=='failed' else 'verification')
 
-    def test_retry_preserves_finished_history_and_skips_new_success(self):
+    def test_retry_preserves_finished_history_and_republishes_selected_success(self):
         p=self.h.product();q=self.h.product('two');result=self.h.run_bulk([p,q])
         claim=self.s.claim('p4');self.h.complete(claim)
         second=self.s.claim('p4');self.h.complete(second,True)
@@ -49,7 +49,7 @@ class ListingHistoryTests(unittest.TestCase):
         self.h.counter+=1;body=self.h.request([self.h.item(p)['id'],self.h.item(q)['id']]);body['parentBatchId']=result['batchId']
         retry=bulk_publish.execute(self.s.transfer,body)
         self.assertEqual(self.batch(retry)['parentId'],result['batchId'])
-        self.assertEqual(self.batch(retry)['counts'],{'waiting_claim':1,'skipped':1})
+        self.assertEqual(self.batch(retry)['counts'],{'waiting_claim':1,'queued':1})
         self.s.report_result(claim['runId'],claim['runToken'],{'status':'success'})
         old=self.batch(result);self.assertEqual(old['counts'],before['counts']);self.assertEqual(old['items'][0]['runId'],supplemental['runId'])
         self.assertEqual(old['items'][0]['attempts'][0]['run_id'],claim['runId'])

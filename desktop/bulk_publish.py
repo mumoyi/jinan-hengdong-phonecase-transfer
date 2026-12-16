@@ -49,9 +49,8 @@ def item_view(service, c, owner, iid):
     if ready:
         _, _, settings = listing_settings.context(service,c,owner,product['id'])
         public.update(settings)
-        public.update(itemId=iid,actualItemId=item['id'],generation=item['generation'],canEdit=product['state']!='success',reason='')
-    public['action'] = ('skipped' if product and product['state']=='success' else
-                        'restoring' if product and service.scheduler.media.state(product['id'])['state']=='restoring' else
+        public.update(itemId=iid,actualItemId=item['id'],generation=item['generation'],canEdit=True,reason='')
+    public['action'] = ('restoring' if product and service.scheduler.media.state(product['id'])['state']=='restoring' else
                         'publish' if ready else 'recollect' if product or item['status'] in ('error','source_failed','ready','cancelled') else 'collecting')
     public['uncertain'] = bool(product and product['state'] in ('publishing','pending_verification','claimed'))
     return item, product, public
@@ -174,8 +173,6 @@ def execute(service, payload):
                 iid = change['itemId']
                 try:
                     item, product, public = item_view(service,c,owner,iid)
-                    if product and product['state']=='success':
-                        results.append({'itemId':iid,'status':'skipped','message':'已上架，无需重复发布'}); continue
                     if item['id'] in seen:
                         results.append({'itemId':iid,'status':'duplicate','message':'同一商品已合并处理','actualItemId':item['id']}); continue
                     if any(change.get(k) != public.get(k) for k in ('actualItemId','generation','revision','defaultsHash')):
@@ -196,7 +193,11 @@ def execute(service, payload):
             for position,(change,item,product,public) in enumerate(prepared):
                 c.execute('SAVEPOINT bulk_item')
                 try:
-                    if product: end_batch(s,c,product)
+                    if product:
+                        end_batch(s,c,product)
+                        if product['state']=='success':
+                            # Retain the previous publication in the event log, not the new run.
+                            c.execute("UPDATE link_products SET listing_id='' WHERE id=?",(product['id'],))
                     c.execute('UPDATE transfer_items SET deleted=0 WHERE id=?',(item['id'],))
                     generation = item['generation']; pending_settings = {}
                     if public['action'] in ('recollect','collecting'):
