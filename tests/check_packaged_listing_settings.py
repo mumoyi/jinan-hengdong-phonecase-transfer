@@ -26,7 +26,7 @@ class BundledCode(importlib.abc.MetaPathFinder,importlib.abc.Loader):
 sys.meta_path.insert(0,BundledCode())
 sys.path[:0]=[str(root/'tests'),str(root/'desktop')]
 import service_version
-assert service_version.VERSION=='1.0.23'
+assert service_version.VERSION=='1.0.24'
 suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName(name) for name in
     ('test_title_processing','test_video_materials','test_listing_retry','test_listing_history','test_bulk_publish','test_listing_settings','test_manual_prices','test_tmall_transfer','test_detail_fallback'))
 result=unittest.TextTestRunner(verbosity=1).run(suite)

@@ -38,7 +38,7 @@ def launch(data, check):
             except OSError:pass
             time.sleep(.25)
         else:raise AssertionError('packaged startup timeout')
-        assert health['version']=='1.0.23'
+        assert health['version']=='1.0.24'
         check()
     finally:
         stop_service(data,confirm=lambda *a,**kw:True,notify=lambda *a,**kw:None)
@@ -49,7 +49,7 @@ def launch(data, check):
 def empty():
     state=api('state')
     assert not state['account']['authorized'] and not state['items'] and not state['autoShutdown']['enabled']
-    print('PACKAGED_EMPTY_START=PASS; VERSION=1.0.23',flush=True)
+    print('PACKAGED_EMPTY_START=PASS; VERSION=1.0.24',flush=True)
 
 
 with tempfile.TemporaryDirectory(prefix='phonecase-empty-') as folder:launch(Path(folder),empty)
@@ -80,7 +80,7 @@ try:
         body={'items':[dict(v,mode='keep') for v in view['items']],'requestId':'packaged-batch'}
         first=api('items/bulk-publish',body);assert api('items/bulk-publish',body)==first
         bid=first['batchId'];get=lambda:api('listing-batches/'+str(bid))
-        assert get()['counts']=={'skipped':1,'waiting_claim':1,'queued':1}
+        assert get()['counts']=={'waiting_claim':1,'queued':2}
         claim=request('/api/v1/runs/claim',{'appId':'p4'})
         token={'runToken':claim['runToken']};endpoint='/api/v1/runs/'+claim['runId']
         worker=request(endpoint+'/products',token)['products'][0]
@@ -95,14 +95,21 @@ try:
         request(endpoint+'/error',{**token,'stage':'隔离验收','product':'fixture','message':'定位测试'})
         error=api('errors')['events'][0];assert error['itemId'] in ids
         assert request(endpoint+'/result',{**token,'status':'success'})['status']=='success'
-        assert get()['counts']=={'skipped':1,'success':1,'queued':1}
+        assert get()['counts']=={'success':1,'queued':2}
         for _ in range(65):
             second=request('/api/v1/runs/claim',{'appId':'p4'})
             if second.get('action')=='run':break
             time.sleep(.25)
         else:raise AssertionError('next serial item was not dispatched')
         request('/api/v1/runs/'+second['runId']+'/result',{'runToken':second['runToken'],'status':'partial_failed'})
-        assert get()['counts']=={'skipped':1,'success':1,'waiting_retry':1}
+        assert get()['counts']=={'success':1,'waiting_retry':1,'queued':1}
+        for _ in range(65):
+            third=request('/api/v1/runs/claim',{'appId':'p4'})
+            if third.get('action')=='run':break
+            time.sleep(.25)
+        else:raise AssertionError('third selected product was not dispatched')
+        request('/api/v1/runs/'+third['runId']+'/result',{'runToken':third['runToken'],'status':'success'})
+        assert get()['counts']=={'success':2,'waiting_retry':1}
         for _ in range(65):
             supplemental=request('/api/v1/runs/claim',{'appId':'p4'})
             if supplemental.get('action')=='run':break
@@ -112,13 +119,13 @@ try:
         request('/api/v1/runs/'+supplemental['runId']+'/result',{'runToken':supplemental['runToken'],'status':'partial_failed'})
         attempts=next(i['attempts'] for i in get()['items'] if i['status']=='listing_failed')
         assert [a['round'] for a in attempts]==[1,2]
-        assert get()['counts']=={'skipped':1,'success':1,'listing_failed':1}
+        assert get()['counts']=={'success':2,'listing_failed':1}
         view=api('items/bulk-preview',{'itemIds':ids})
         retry=api('items/bulk-publish',{'items':[dict(v,mode='keep') for v in view['items']],
                     'requestId':'packaged-retry','parentBatchId':bid})
-        assert api('listing-batches/'+str(retry['batchId']))['counts']=={'skipped':2,'waiting_claim':1}
+        assert api('listing-batches/'+str(retry['batchId']))['counts']=={'queued':2,'waiting_claim':1}
         request(endpoint+'/result',{**token,'status':'success'})
-        assert get()['counts']=={'skipped':1,'success':1,'listing_failed':1}
+        assert get()['counts']=={'success':2,'listing_failed':1}
         assert api('state')['assistant']['runId']!=claim['runId']
         print('PACKAGED_PROCESSED_TITLE=PASS; PACKAGED_VIDEO_PATHS=PASS; PACKAGED_SUPPLEMENTAL_PASS=PASS; PACKAGED_BATCH_HISTORY=PASS; RUN_SUCCESS_COMPATIBILITY=PASS; SERIAL_DISPATCH=PASS; ERROR_LINK=PASS; RETRY_PARENT=PASS; OLD_RESULT_ISOLATION=PASS; WORKER_CONTRACT=PASS; REAL_STORE_PUBLICATION=NOT_RUN',flush=True)
 
